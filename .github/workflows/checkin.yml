@@ -1,16 +1,20 @@
+
 name: FGO B服每日签到
 
 on:
   schedule:
-    # 每天北京时间 01:05 (UTC 17:05) 运行签到
+    # 每天 UTC 17:05，保持云端原定时间
     - cron: '5 17 * * *'
-    # 每 3 小时检查 AP, 达到阈值(默认120)则合成 1 个青铜果实 (UTC :17, 避开整点高峰)
+
+    # 每 3 小时检查 AP，保持云端原定时间
     - cron: '17 */3 * * *'
-  workflow_dispatch:  # 允许手动触发
+
+  workflow_dispatch:
 
 jobs:
   checkin:
     runs-on: ubuntu-latest
+
     steps:
       - uses: actions/checkout@v4
 
@@ -22,12 +26,13 @@ jobs:
         run: pip install requests pynacl
 
       - name: FGO daily check-in
-        run: python checkin.py
+        id: checkin
+        run: |
+          set -o pipefail
+          python -u checkin.py 2>&1 | tee checkin.log
         env:
           FGO_AUTH_JSON: ${{ secrets.FGO_AUTH_JSON }}
-          # 每次运行自动合成的青铜果实数量 (0=关闭); 在仓库 Settings > Variables 设置
           FGO_APPLE_NUM: ${{ vars.FGO_APPLE_NUM || '0' }}
-          # AP 达到该阈值才开始合成 (默认120; 设为 max = AP满了才合成); 也在仓库 Settings > Variables 设置
           FGO_APPLE_AP_MIN: ${{ vars.FGO_APPLE_AP_MIN || '120' }}
 
       - name: Sync refreshed token back to repo secret
@@ -35,3 +40,91 @@ jobs:
         run: python update_secret.py
         env:
           FGO_UPDATE_PAT: ${{ secrets.FGO_UPDATE_PAT }}
+
+      - name: Send Discord notification
+        if: ${{ always() && (failure() || (github.event_name == 'schedule' && github.event.schedule == '5 17 * * *')) }}
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          JOB_STATUS: ${{ job.status }}
+          RUN_NUMBER: ${{ github.run_number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_SCHEDULE: ${{ github.event.schedule }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import pathlib
+          import urllib.request
+          from datetime import datetime, timezone
+
+          webhook = os.environ.get("DISCORD_WEBHOOK_URL", "")
+          if not webhook:
+              raise SystemExit("Missing DISCORD_WEBHOOK_URL secret")
+
+          status = os.environ.get("JOB_STATUS", "unknown")
+          run_number = os.environ.get("RUN_NUMBER", "unknown")
+          run_url = os.environ.get("RUN_URL", "")
+          event = os.environ.get("EVENT_NAME", "")
+          schedule = os.environ.get("EVENT_SCHEDULE", "")
+
+          if status == "success":
+              title = "FGO 每日定时签到完成"
+              mark = "成功"
+          else:
+              title = "FGO 自动任务执行失败"
+              mark = "失败"
+
+          if event == "schedule" and schedule == "5 17 * * *":
+              trigger = "每日定时签到"
+          elif event == "schedule":
+              trigger = "定时 AP 检查"
+          elif event == "workflow_dispatch":
+              trigger = "手动触发"
+          else:
+              trigger = event or "未知"
+
+          log_path = pathlib.Path("checkin.log")
+          if log_path.exists():
+              log = log_path.read_text(
+                  encoding="utf-8",
+                  errors="replace"
+              )
+              log = log[-1250:]
+              log = log.replace("```", "'''")
+          else:
+              log = "没有找到签到日志文件。"
+
+          now = datetime.now(timezone.utc).strftime(
+              "%Y-%m-%d %H:%M:%S UTC"
+          )
+
+          content = (
+              f"**{title}**\n"
+              f"任务结果：{mark}\n"
+              f"触发方式：{trigger}\n"
+              f"运行编号：#{run_number}\n"
+              f"通知时间：{now}\n"
+              f"运行详情：{run_url}\n\n"
+              f"**签到日志摘要**\n"
+              f"```text\n{log}\n```"
+          )
+
+          content = content[:1950]
+
+          payload = json.dumps({
+              "username": "FGO 签到通知",
+              "content": content,
+              "allowed_mentions": {"parse": []}
+          }).encode("utf-8")
+
+          request = urllib.request.Request(
+              webhook,
+              data=payload,
+              headers={"Content-Type": "application/json"},
+              method="POST"
+          )
+
+          with urllib.request.urlopen(request, timeout=20) as response:
+              print("Discord 通知发送成功，HTTP", response.status)
+          PY
