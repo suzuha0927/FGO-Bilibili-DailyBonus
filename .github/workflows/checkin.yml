@@ -130,7 +130,7 @@ jobs:
           PY
           
       - name: Send Qmsg notification
-        if: ${{ always() }}
+        if: ${{ always() && (failure() || (github.event_name == 'schedule' && github.event.schedule == '5 17 * * *')) }}
         env:
           QMSG_KEY: ${{ secrets.QMSG_KEY }}
           JOB_STATUS: ${{ job.status }}
