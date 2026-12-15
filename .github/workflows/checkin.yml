@@ -32,8 +32,8 @@ jobs:
           python -u checkin.py 2>&1 | tee checkin.log
         env:
           FGO_AUTH_JSON: ${{ secrets.FGO_AUTH_JSON }}
-          FGO_APPLE_NUM: ${{ vars.FGO_APPLE_NUM || '0' }}
-          FGO_APPLE_AP_MIN: ${{ vars.FGO_APPLE_AP_MIN || '120' }}
+          FGO_APPLE_NUM: ${{ vars.FGO_APPLE_NUM || '999' }}
+          FGO_APPLE_AP_MIN: ${{ vars.FGO_APPLE_AP_MIN || '40' }}
 
       - name: Sync refreshed token back to repo secret
         if: always()
