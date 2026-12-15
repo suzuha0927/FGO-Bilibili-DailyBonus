@@ -453,31 +453,46 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
         except FgoError as exc:
             log_cb(f"AP 检测失败: {exc}")
             st = None
-        # apple_min_ap < 0 表示"AP 满了才合成" (阈值 = actMax, 等级提升后自适应)
-        threshold = (st["act_max"] if apple_min_ap < 0 else apple_min_ap) if st else 0
-        if threshold > 0 and (st is None or st["ap"] < threshold):
-            reason = (f"AP={st['ap']}/{st['act_max']} < {threshold}, 未达合成阈值"
-                      if st else "AP 检测失败, 无法判断阈值")
+        
+        # apple_min_ap < 0 表示"AP 满了才开始合成"
+        if st is None:
+            apple["errors"].append("AP 检测失败，取消苹果合成")
+            log_cb("苹果合成取消: 无法确认当前 AP")
+            return payload, apple
+
+        threshold = st["act_max"] if apple_min_ap < 0 else apple_min_ap
+
+        # 启动门槛：达到指定 AP 才开始兑换
+        if threshold > 0 and st["ap"] < threshold:
+            reason = f"AP={st['ap']}/{st['act_max']} < {threshold}, 未达合成阈值"
             apple["errors"].append(reason)
-            if st and st["ap"] < st["act_max"]:
-                apple["eta_seconds"] = (threshold - st["ap"]) * AP_RECOVER_SECONDS
+            if st["ap"] < st["act_max"]:
+                apple["eta_seconds"] = (
+                    threshold - st["ap"]
+                ) * AP_RECOVER_SECONDS
             log_cb(f"苹果合成跳过: {reason}")
             return payload, apple
-        log_cb(f"开始合成苹果 (每 40AP 换 1 个, 阈值 {threshold}, 上限 {apple_num} 个)…")
+
+        log_cb(
+            f"开始合成苹果 (每 40AP 换 1 个, "
+            f"启动阈值 {threshold}, 上限 {apple_num} 个)…"
+        )
+
         seed = _response_usk(payload)
         if seed:
             usk = _next_usk(seed)
-        if not seed:
+        else:
             log_cb("提示: toplogin 响应未含 usk 种子, 尝试沿用当前 usk")
-        est_ap = st["ap"] if st is not None else None
+
+        est_ap = st["ap"]
+
         for i in range(apple_num):
-            if est_ap is not None and i > 0:
-                if threshold > 0 and est_ap < threshold:
-                    apple["errors"].append(f"AP={est_ap} < {threshold}, 停止继续合成")
-                    break
-                if est_ap < APPLE_COST:
-                    apple["errors"].append(f"AP={est_ap} < {APPLE_COST}, AP 不足")
-                    break
+            # 每次兑换前检查剩余 AP，低于 40 就停止
+            if est_ap < APPLE_COST:
+                apple["errors"].append(
+                    f"AP={est_ap} < {APPLE_COST}, AP 不足，停止继续合成"
+                )
+                break
             client_local = time.monotonic() - app_start
             buy_url = (f"{host}/rongame_beta/rgfate/60_1001/ac.php"
                        f"?_userId={sguid}&_key=shoppurchase&_clientLocalTime={client_local:.5f}")
