@@ -1,0 +1,29 @@
+
+name: FGO 国服礼物盒诊断
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install requests pynacl
+
+      - name: Diagnose present box
+        run: python -u diagnose_present.py
+        env:
+          FGO_AUTH_JSON: ${{ secrets.FGO_AUTH_JSON }}
