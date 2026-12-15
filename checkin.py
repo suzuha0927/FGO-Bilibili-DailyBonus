@@ -109,7 +109,7 @@ def main() -> int:
         apple_num = max(0, int(os.environ.get("FGO_APPLE_NUM") or 0))
     except ValueError:
         apple_num = 0
-    raw_min_ap = (os.environ.get("FGO_APPLE_AP_MIN") or "120").strip().lower()
+    raw_min_ap = (os.environ.get("FGO_APPLE_AP_MIN") or "40").strip().lower()
     if raw_min_ap in ("max", "full", "满"):
         apple_min_ap = -1  # -1 = AP 满了才合成
         ap_min_txt = "max(AP满了才合成)"
@@ -117,7 +117,7 @@ def main() -> int:
         try:
             apple_min_ap = max(0, int(raw_min_ap))
         except ValueError:
-            apple_min_ap = 120
+            apple_min_ap = 40
         ap_min_txt = str(apple_min_ap)
     log(f"开始签到: 御主={auth.get('nickname', '?')} 平台={auth.get('platform', 'android_bili')} "
         f"苹果合成={'关' if apple_num <= 0 else f'{apple_num}个/阈值{ap_min_txt}'}")
