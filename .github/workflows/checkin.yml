@@ -42,7 +42,7 @@ jobs:
           FGO_UPDATE_PAT: ${{ secrets.FGO_UPDATE_PAT }}
 
       - name: Send Discord notification
-        if: ${{ always() && (failure() || (github.event_name == 'schedule' && github.event.schedule == '5 17 * * *')) }}
+        if: false
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           JOB_STATUS: ${{ job.status }}
@@ -127,4 +127,78 @@ jobs:
 
           with urllib.request.urlopen(request, timeout=20) as response:
               print("Discord 通知发送成功，HTTP", response.status)
+          PY
+          
+      - name: Send Qmsg notification
+        if: ${{ always() && (failure() || (github.event_name == 'schedule' && github.event.schedule == '5 17 * * *')) }}
+        env:
+          QMSG_KEY: ${{ secrets.QMSG_KEY }}
+          JOB_STATUS: ${{ job.status }}
+          RUN_NUMBER: ${{ github.run_number }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_SCHEDULE: ${{ github.event.schedule }}
+        run: |
+          python - <<'PY'
+          import os
+          import pathlib
+          import urllib.parse
+          import urllib.request
+          from datetime import datetime, timezone
+
+          key = os.environ.get("QMSG_KEY", "")
+          if not key:
+              raise SystemExit("Missing QMSG_KEY secret")
+
+          status = os.environ.get("JOB_STATUS", "unknown")
+          run_number = os.environ.get("RUN_NUMBER", "unknown")
+          event = os.environ.get("EVENT_NAME", "")
+          schedule = os.environ.get("EVENT_SCHEDULE", "")
+
+          if status == "success":
+              title = "FGO 每日定时签到完成"
+              mark = "成功"
+          else:
+              title = "FGO 自动任务执行失败"
+              mark = "失败"
+
+          if event == "schedule" and schedule == "5 17 * * *":
+              trigger = "每日定时签到"
+          elif event == "schedule":
+              trigger = "定时 AP 检查"
+          elif event == "workflow_dispatch":
+              trigger = "手动触发"
+          else:
+              trigger = event or "未知"
+
+          log_path = pathlib.Path("checkin.log")
+          if log_path.exists():
+              log = log_path.read_text(encoding="utf-8", errors="replace")
+              log = log[-1000:]
+          else:
+              log = "没有找到签到日志文件。"
+
+          now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+          msg = (
+              f"【{title}】\n"
+              f"任务结果：{mark}\n"
+              f"触发方式：{trigger}\n"
+              f"运行编号：#{run_number}\n"
+              f"通知时间：{now}\n\n"
+              f"签到日志摘要：\n{log}"
+          )
+
+          msg = msg[:1800]
+
+          url = f"https://qmsg.zendee.cn/v3/send/{key}"
+          data = urllib.parse.urlencode({"msg": msg}).encode("utf-8")
+
+          req = urllib.request.Request(
+              url,
+              data=data,
+              headers={"Content-Type": "application/x-www-form-urlencoded"},
+              method="POST"
+          )
+          with urllib.request.urlopen(req, timeout=20) as response:
+              print("Qmsg 通知发送成功，HTTP", response.status)
           PY
