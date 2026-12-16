@@ -17,6 +17,14 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+      
+      - name: Restore Atlas CN item database
+        uses: actions/cache@v4
+        with:
+          path: data/cn_items.json
+          key: atlas-cn-items-${{ github.run_id }}
+          restore-keys: |
+            atlas-cn-items-
 
       - uses: actions/setup-python@v5
         with:
