@@ -437,11 +437,140 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
         ("lastAccessTime", int(time.time())), ("developmentAuthCode", DEVELOPMENT_AUTH_CODE),
         ("idempotencyKey", str(uuid.uuid4())), ("userAgent", 1), ("dataVer", data_ver),
     ])
-    payload = parse_fgo_payload(post(url, form).text)
+        payload = parse_fgo_payload(post(url, form).text)
     response_detail(payload, "login")
     log_cb("TopLogin 完成")
 
-    # 5/5 可选: AP -> 青铜果实 合成 (树苗+40AP, usk 每次响应轮换)
+    # 初始化本轮会话 usk。礼物领取和苹果合成共用同一条会话链。
+    seed = _response_usk(payload)
+    if seed:
+        usk = _next_usk(seed)
+    else:
+        log_cb("提示: toplogin 响应未含 usk 种子, 暂时沿用登录阶段 usk")
+
+    # 5/6 可选: 自动领取普通礼物
+    present_box = (
+        (payload.get("cache") or {})
+        .get("replaced", {})
+        .get("userPresentBox", [])
+    )
+
+    if not isinstance(present_box, list):
+        log_cb("礼物领取跳过: TopLogin 未返回有效礼物列表")
+        present_box = []
+
+    present_ids = []
+    seen_present_ids = set()
+    skipped_present = 0
+
+    for gift in present_box:
+        if not isinstance(gift, dict):
+            continue
+
+        present_id = gift.get("presentId")
+        if present_id in (None, ""):
+            continue
+
+        try:
+            present_id = int(present_id)
+            gift_type = int(gift.get("giftType") or 0)
+            object_id = int(gift.get("objectId") or 0)
+        except (TypeError, ValueError):
+            continue
+
+        # 素材兑换券 objectId=10100 需要选择领取内容，暂不自动领取。
+        if gift_type == 2 and object_id == 10100:
+            skipped_present += 1
+            continue
+
+        if present_id in seen_present_ids:
+            continue
+
+        seen_present_ids.add(present_id)
+        present_ids.append(present_id)
+
+    present_received = 0
+
+    if present_ids:
+        log_cb(
+            f"礼物盒发现 {len(present_ids)} 件可自动领取的礼物"
+            + (f"，跳过 {skipped_present} 件选择型礼物" if skipped_present else "")
+        )
+
+        for present_id in present_ids:
+            client_local = time.monotonic() - app_start
+
+            receive_url = (
+                f"{host}/rongame_beta/rgfate/60_1001/ac.php"
+                f"?_userId={sguid}&_key=presentreceive"
+                f"&_clientLocalTime={client_local:.5f}"
+            )
+
+            receive_form = OrderedDict([
+                ("ac", "action"),
+                ("key", "presentreceive"),
+                ("deviceid", device_id),
+                ("os", os_name),
+                ("ptype", ptype),
+                ("usk", usk),
+                ("umk", ""),
+                ("rgsid", 1001),
+                ("rkchannel", rkchannel),
+                ("cPlat", cplat),
+                ("uPlat", uplat),
+                ("userId", sguid),
+                ("appVer", app_ver),
+                ("dateVer", date_ver),
+                ("lastAccessTime", int(time.time())),
+                ("developmentAuthCode", DEVELOPMENT_AUTH_CODE),
+                ("idempotencyKey", str(uuid.uuid4())),
+                ("userAgent", 1),
+                ("dataVer", data_ver),
+                ("presentIds", json.dumps([present_id], separators=(",", ":"))),
+                ("itemSelectIdx", 0),
+                ("itemSelectNum", 0),
+            ])
+
+            try:
+                receive_payload = parse_fgo_payload(
+                    post(receive_url, receive_form).text
+                )
+            except Exception as exc:
+                log_cb(f"礼物 {present_id} 请求失败: {exc}")
+                break
+
+            # 无论领取成功与否，都优先提取服务器返回的新会话种子。
+            next_seed = _response_usk(receive_payload)
+
+            try:
+                response_detail(receive_payload, "present_receive")
+            except FgoError as exc:
+                if next_seed:
+                    usk = _next_usk(next_seed)
+                else:
+                    usk = ""
+                log_cb(f"礼物 {present_id} 领取失败: {exc}")
+                break
+
+            present_received += 1
+            log_cb(f"礼物领取成功: presentId={present_id}")
+
+            if next_seed:
+                usk = _next_usk(next_seed)
+            else:
+                # 当前请求成功但服务器没有返回新种子，不能继续使用旧 usk。
+                usk = ""
+                log_cb("礼物领取响应未返回新 usk，停止后续请求")
+                break
+
+        log_cb(f"礼物领取结束: 成功 {present_received}/{len(present_ids)} 件")
+    else:
+        if skipped_present:
+            log_cb(f"礼物领取跳过: 仅发现 {skipped_present} 件选择型礼物")
+        else:
+            log_cb("礼物盒为空，无需领取")
+
+    # 6/6 可选: AP -> 青铜果实 合成
     apple: dict[str, Any] | None = None
     if apple_num > 0:
         apple = {"requested": apple_num, "converted": 0, "name": "", "errors": [],
@@ -472,17 +601,14 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
                 ) * AP_RECOVER_SECONDS
             log_cb(f"苹果合成跳过: {reason}")
             return payload, apple
-
+        if not usk:
+            apple["errors"].append("当前会话缺少有效 usk，取消苹果合成")
+            log_cb("苹果合成取消: 无法确认当前会话 usk")
+            return payload, apple
         log_cb(
             f"开始合成苹果 (每 40AP 换 1 个, "
             f"启动阈值 {threshold}, 上限 {apple_num} 个)…"
         )
-
-        seed = _response_usk(payload)
-        if seed:
-            usk = _next_usk(seed)
-        else:
-            log_cb("提示: toplogin 响应未含 usk 种子, 尝试沿用当前 usk")
 
         est_ap = st["ap"]
 
