@@ -7,7 +7,6 @@
   - fgo-cn-toplogin-extractor  https://github.com/AkatuRegumi/fgo-cn-toplogin-extractor (AGPL-3.0)
 仅供个人账号使用。
 """
-from item_database import get_item_name
 from __future__ import annotations
 
 import base64
@@ -21,6 +20,8 @@ from typing import Any
 from urllib.parse import unquote
 
 import requests
+
+from item_database import get_item_name
 
 # ---- B站 TV 端 OAuth(扫码登录用) ----
 TV_APPKEY = "4409e2ce8ffd12b8"
