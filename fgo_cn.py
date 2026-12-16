@@ -449,6 +449,7 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
     else:
         log_cb("提示: toplogin 响应未含 usk 种子, 暂时沿用登录阶段 usk")
 
+    
     # 5/6 可选: 自动领取普通礼物
     present_box = (
         (payload.get("cache") or {})
@@ -464,37 +465,37 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
     seen_present_ids = set()
     skipped_present = 0
 
-for gift in present_box:
-    if not isinstance(gift, dict):
-        continue
+    for gift in present_box:
+        if not isinstance(gift, dict):
+            continue
 
-    present_id = gift.get("presentId")
-    if present_id in (None, ""):
-        continue
+        present_id = gift.get("presentId")
+        if present_id in (None, ""):
+            continue
 
-    try:
-        present_id = int(present_id)
-        gift_type = int(gift.get("giftType") or 0)
-        object_id = int(gift.get("objectId") or 0)
-        num = int(gift.get("num") or 0)
-    except (TypeError, ValueError):
-        continue
+        try:
+            present_id = int(present_id)
+            gift_type = int(gift.get("giftType") or 0)
+            object_id = int(gift.get("objectId") or 0)
+            num = int(gift.get("num") or 0)
+        except (TypeError, ValueError):
+            continue
 
-    # 素材兑换券由玩家自行领取。
-    if gift_type == 2 and object_id == 10100:
-        skipped_present += 1
-        continue
+        # 素材兑换券由玩家自行领取。
+        if gift_type == 2 and object_id == 10100:
+            skipped_present += 1
+            continue
 
-    if present_id in seen_present_ids:
-        continue
+        if present_id in seen_present_ids:
+            continue
 
-    seen_present_ids.add(present_id)
+        seen_present_ids.add(present_id)
 
-    present_gifts.append({
-        "present_id": present_id,
-        "object_id": object_id,
-        "num": num,
-    })
+        present_gifts.append({
+            "present_id": present_id,
+            "object_id": object_id,
+            "num": num,
+        })
 
     present_received = 0
 
@@ -505,7 +506,7 @@ for gift in present_box:
         )
 
         for gift_info in present_gifts:
-    present_id = gift_info["present_id"]
+            present_id = gift_info["present_id"]
             client_local = time.monotonic() - app_start
 
             receive_url = (
@@ -561,11 +562,12 @@ for gift in present_box:
                 break
 
             present_received += 1
+
             item_name = get_item_name(
-    gift_info["object_id"],
-    log_cb=log_cb,
-)
-log_cb(f"礼物领取成功: {item_name} ×{gift_info['num']}")
+                gift_info["object_id"],
+                log_cb=log_cb,
+            )
+            log_cb(f"礼物领取成功: {item_name} ×{gift_info['num']}")
 
             if next_seed:
                 usk = _next_usk(next_seed)
@@ -576,11 +578,13 @@ log_cb(f"礼物领取成功: {item_name} ×{gift_info['num']}")
                 break
 
         log_cb(f"礼物领取结束: 成功 {present_received}/{len(present_gifts)} 件")
+
     else:
         if skipped_present:
             log_cb(f"礼物领取跳过: 仅发现 {skipped_present} 件选择型礼物")
         else:
             log_cb("礼物盒为空，无需领取")
+
 
     # 6/6 可选: AP -> 青铜果实 合成
     apple: dict[str, Any] | None = None
