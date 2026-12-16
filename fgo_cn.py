@@ -7,6 +7,7 @@
   - fgo-cn-toplogin-extractor  https://github.com/AkatuRegumi/fgo-cn-toplogin-extractor (AGPL-3.0)
 仅供个人账号使用。
 """
+from item_database import get_item_name
 from __future__ import annotations
 
 import base64
@@ -459,45 +460,52 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
         log_cb("礼物领取跳过: TopLogin 未返回有效礼物列表")
         present_box = []
 
-    present_ids = []
+    present_gifts = []
     seen_present_ids = set()
     skipped_present = 0
 
-    for gift in present_box:
-        if not isinstance(gift, dict):
-            continue
+for gift in present_box:
+    if not isinstance(gift, dict):
+        continue
 
-        present_id = gift.get("presentId")
-        if present_id in (None, ""):
-            continue
+    present_id = gift.get("presentId")
+    if present_id in (None, ""):
+        continue
 
-        try:
-            present_id = int(present_id)
-            gift_type = int(gift.get("giftType") or 0)
-            object_id = int(gift.get("objectId") or 0)
-        except (TypeError, ValueError):
-            continue
+    try:
+        present_id = int(present_id)
+        gift_type = int(gift.get("giftType") or 0)
+        object_id = int(gift.get("objectId") or 0)
+        num = int(gift.get("num") or 0)
+    except (TypeError, ValueError):
+        continue
 
-        # 素材兑换券 objectId=10100 需要选择领取内容，暂不自动领取。
-        if gift_type == 2 and object_id == 10100:
-            skipped_present += 1
-            continue
+    # 素材兑换券由玩家自行领取。
+    if gift_type == 2 and object_id == 10100:
+        skipped_present += 1
+        continue
 
-        if present_id in seen_present_ids:
-            continue
+    if present_id in seen_present_ids:
+        continue
 
-        seen_present_ids.add(present_id)
-        present_ids.append(present_id)
+    seen_present_ids.add(present_id)
+
+    present_gifts.append({
+        "present_id": present_id,
+        "object_id": object_id,
+        "num": num,
+    })
 
     present_received = 0
 
-    if present_ids:
+    if present_gifts:
         log_cb(
-            f"礼物盒发现 {len(present_ids)} 件可自动领取的礼物"
+            f"礼物盒发现 {len(present_gifts)} 件可自动领取的礼物"
             + (f"，跳过 {skipped_present} 件选择型礼物" if skipped_present else "")
         )
 
-        for present_id in present_ids:
+        for gift_info in present_gifts:
+    present_id = gift_info["present_id"]
             client_local = time.monotonic() - app_start
 
             receive_url = (
@@ -553,7 +561,11 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
                 break
 
             present_received += 1
-            log_cb(f"礼物领取成功: presentId={present_id}")
+            item_name = get_item_name(
+    gift_info["object_id"],
+    log_cb=log_cb,
+)
+log_cb(f"礼物领取成功: {item_name} ×{gift_info['num']}")
 
             if next_seed:
                 usk = _next_usk(next_seed)
@@ -563,7 +575,7 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
                 log_cb("礼物领取响应未返回新 usk，停止后续请求")
                 break
 
-        log_cb(f"礼物领取结束: 成功 {present_received}/{len(present_ids)} 件")
+        log_cb(f"礼物领取结束: 成功 {present_received}/{len(present_gifts)} 件")
     else:
         if skipped_present:
             log_cb(f"礼物领取跳过: 仅发现 {skipped_present} 件选择型礼物")
