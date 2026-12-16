@@ -437,7 +437,7 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
         ("lastAccessTime", int(time.time())), ("developmentAuthCode", DEVELOPMENT_AUTH_CODE),
         ("idempotencyKey", str(uuid.uuid4())), ("userAgent", 1), ("dataVer", data_ver),
     ])
-        payload = parse_fgo_payload(post(url, form).text)
+    payload = parse_fgo_payload(post(url, form).text)
     response_detail(payload, "login")
     log_cb("TopLogin 完成")
 
