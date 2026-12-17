@@ -256,6 +256,76 @@ def _next_usk(seed: str) -> str:
     return hashlib.md5((FUNNY_KEY + seed).encode("utf-8")).hexdigest()
   
 
+def diagnose_gacha_pools(payload: dict[str, Any], log_cb=print) -> None:
+    """只读扫描 TopLogin 返回的全部 userGacha 卡池记录。"""
+    cache = payload.get("cache") or {}
+    server_time = cache.get("serverTime")
+
+    log_cb("===== 全部卡池免费次数诊断 =====")
+
+    try:
+        server_timestamp = int(server_time)
+        server_dt = datetime.fromtimestamp(
+            server_timestamp, ZoneInfo("Asia/Shanghai")
+        )
+        log_cb(
+            f"服务器时间: {server_dt.strftime('%Y-%m-%d %H:%M:%S')}"
+        )
+    except (TypeError, ValueError, OSError, OverflowError):
+        server_timestamp = None
+        log_cb(f"服务器时间无效: {server_time}")
+
+    total = 0
+
+    for section in ("replaced", "updated"):
+        section_data = cache.get(section) or {}
+        records = section_data.get("userGacha") or []
+
+        if not isinstance(records, list):
+            continue
+
+        for record in records:
+            if not isinstance(record, dict):
+                continue
+
+            total += 1
+            gacha_id = record.get("gachaId", "未知")
+            free_draw_at = record.get("freeDrawAt")
+
+            log_cb(
+                f"--- 卡池记录 #{total} "
+                f"(来源={section}, gachaId={gacha_id}) ---"
+            )
+
+            # 输出记录中的全部字段，避免遗漏剧情池的特殊状态字段。
+            for key, value in record.items():
+                if key == "freeDrawAt":
+                    try:
+                        timestamp = int(value)
+                        if timestamp > 0:
+                            dt = datetime.fromtimestamp(
+                                timestamp, ZoneInfo("Asia/Shanghai")
+                            )
+                            readable = dt.strftime("%Y-%m-%d %H:%M:%S")
+                            log_cb(
+                                f"freeDrawAt: {value} ({readable})"
+                            )
+                        else:
+                            log_cb(f"freeDrawAt: {value} (未记录有效时间)")
+                    except (TypeError, ValueError, OSError, OverflowError):
+                        log_cb(f"freeDrawAt: {value} (无法解析)")
+                else:
+                    log_cb(f"{key}: {value}")
+
+            if free_draw_at is None:
+                log_cb("提示: 该记录没有 freeDrawAt 字段")
+
+    if total == 0:
+        log_cb("没有找到 userGacha 记录")
+
+    log_cb(f"卡池记录总数: {total}")
+    log_cb("===== 全部卡池诊断结束 =====")
+
 def _friend_gacha_record(payload: dict[str, Any]) -> dict[str, Any] | None:
     """从 TopLogin 缓存中读取常驻友情池 gachaId=1 的记录。"""
     cache = payload.get("cache") or {}
@@ -505,6 +575,7 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
     payload = parse_fgo_payload(post(url, form).text)
     response_detail(payload, "login")
     log_cb("TopLogin 完成")
+    diagnose_gacha_pools(payload, log_cb)
 
     # 初始化本轮会话 usk。礼物领取和苹果合成共用同一条会话链。
     seed = _response_usk(payload)
