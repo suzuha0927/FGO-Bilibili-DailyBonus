@@ -277,26 +277,6 @@ def _friend_gacha_record(payload: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
-def diagnose_friend_gacha(payload: dict[str, Any], log_cb=print) -> None:
-    """只读取常驻友情池状态，不执行召唤。"""
-    cache = payload.get("cache") or {}
-    record = _friend_gacha_record(payload)
-
-    log_cb("===== 常驻友情池状态诊断 =====")
-    log_cb(f"服务器时间戳: {cache.get('serverTime')}")
-
-    if record is None:
-        log_cb("未找到 gachaId=1 的 userGacha 记录")
-    else:
-        for key in (
-            "gachaId", "num", "tenNum",
-            "freeDrawAt", "updatedAt", "status",
-        ):
-            log_cb(f"{key}: {record.get(key)}")
-
-    log_cb("===== 友情池诊断结束 =====")
-
-
 def _friend_gacha_free_status(
     payload: dict[str, Any],
 ) -> tuple[bool, str]:
@@ -533,10 +513,8 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
     else:
         log_cb("提示: toplogin 响应未含 usk 种子, 暂时沿用登录阶段 usk")
       
-    # 5/7 常驻友情池状态诊断（只读，不执行召唤）
-    diagnose_friend_gacha(payload, log_cb)
                   
-    # 6/7 可选: 自动领取普通礼物
+    # 5/7 可选: 自动领取普通礼物
     present_box = (
         (payload.get("cache") or {})
         .get("replaced", {})
@@ -672,7 +650,7 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
             log_cb("礼物盒为空，无需领取")
 
 
-    # 7/8 常驻友情池每日免费十连
+    # 6/7 常驻友情池每日免费十连
     free_available, free_reason = _friend_gacha_free_status(payload)
     log_cb(f"友情池免费状态: {free_reason}")
 
@@ -761,7 +739,7 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
         usk = _next_usk(next_seed)
         log_cb("免费友情十连成功: 常驻友情池 10 次")
     
-    # 8/8 可选: AP -> 青铜果实 合成
+    # 7/7 可选: AP -> 青铜果实 合成
     apple: dict[str, Any] | None = None
     if apple_num > 0:
         apple = {"requested": apple_num, "converted": 0, "name": "", "errors": [],
