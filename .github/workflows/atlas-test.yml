@@ -1,8 +1,18 @@
 
+
 name: Atlas CN 物品数据库验收
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - test
+    paths:
+      - '.github/workflows/atlas-test.yml'
+      - 'test_atlas_database.py'
+      - 'item_database.py'
+      - 'data/cn_items.json'
+
 
 jobs:
   atlas-test:
