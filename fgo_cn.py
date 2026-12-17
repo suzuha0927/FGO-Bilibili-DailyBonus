@@ -15,6 +15,7 @@ import json
 import re
 import time
 import uuid
+from datetime import datetime, timedelta, timezone
 from collections import OrderedDict
 from typing import Any
 from urllib.parse import unquote
@@ -253,6 +254,64 @@ def _next_usk(seed: str) -> str:
     """会话种子 -> 下一次请求的 usk (与 sgusk->usk 同一公式)。"""
     return hashlib.md5((FUNNY_KEY + seed).encode("utf-8")).hexdigest()
 
+def _find_user_gacha(payload: dict[str, Any], gacha_id: int) -> dict[str, Any] | None:
+    """从 TopLogin 或召唤响应中查找指定卡池的 userGacha 状态。"""
+    cache = payload.get("cache") or {}
+
+    # updated 优先，避免使用同一响应中的旧缓存。
+    for section in ("updated", "replaced"):
+        records = (cache.get(section) or {}).get("userGacha") or []
+        for record in records:
+            if not isinstance(record, dict):
+                continue
+            try:
+                if int(record.get("gachaId") or 0) == gacha_id:
+                    return record
+            except (TypeError, ValueError):
+                continue
+
+    return None
+
+
+def _daily_friend_free_available(payload: dict[str, Any]) -> tuple[bool | None, str]:
+    """判断常驻友情池当天的免费十连是否尚未使用。
+
+    国服每日刷新时间按 00:00（UTC+8）计算。
+    返回 None 表示数据不足，必须跳过，不能冒险发送请求。
+    """
+    cache = payload.get("cache") or {}
+
+    try:
+        server_time = int(cache.get("serverTime") or 0)
+    except (TypeError, ValueError):
+        server_time = 0
+
+    if server_time <= 0:
+        return None, "TopLogin 缺少有效 serverTime"
+
+    record = _find_user_gacha(payload, 1)
+    if record is None:
+        return None, "未找到常驻友情池 userGacha 记录"
+
+    try:
+        free_draw_at = int(record.get("freeDrawAt") or 0)
+    except (TypeError, ValueError):
+        return None, "freeDrawAt 格式异常"
+
+    if free_draw_at < 0 or free_draw_at > server_time:
+        return None, "freeDrawAt 时间异常，无法确认免费次数"
+
+    if free_draw_at == 0:
+        return True, "从未记录免费召唤时间"
+
+    cn_tz = timezone(timedelta(hours=8))
+    server_day = datetime.fromtimestamp(server_time, cn_tz).date()
+    draw_day = datetime.fromtimestamp(free_draw_at, cn_tz).date()
+
+    if draw_day < server_day:
+        return True, f"上次免费召唤日期为 {draw_day}，今天尚未使用"
+
+    return False, f"今天已经使用过免费十连（{draw_day}）"
 
 def _purchase_result(payload: dict[str, Any]) -> dict[str, Any]:
     """解析 shoppurchase 响应 (错误响应 nid 可能不是 purchase, 实测为 "0")。"""
@@ -450,7 +509,129 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
     else:
         log_cb("提示: toplogin 响应未含 usk 种子, 暂时沿用登录阶段 usk")
 
-    
+    # 5/7 每日常驻友情池免费十连
+    free_available, free_reason = _daily_friend_free_available(payload)
+
+    if free_available is None:
+        log_cb(f"友情免费十连跳过: {free_reason}")
+    elif not free_available:
+        log_cb(f"友情免费十连跳过: {free_reason}")
+    elif not usk:
+        log_cb("友情免费十连跳过: 当前会话缺少有效 usk")
+    else:
+        log_cb(f"友情免费十连可用: {free_reason}")
+        log_cb("开始常驻友情池每日免费十连…")
+
+        client_local = time.monotonic() - app_start
+        gacha_url = (
+            f"{host}/rongame_beta/rgfate/60_1001/ac.php"
+            f"?_userId={sguid}&_key=gachadraw"
+            f"&_clientLocalTime={client_local:.5f}"
+        )
+
+        gacha_form = OrderedDict([
+            ("ac", "action"),
+            ("key", "gachadraw"),
+            ("deviceid", device_id),
+            ("os", os_name),
+            ("ptype", ptype),
+            ("usk", usk),
+            ("umk", ""),
+            ("rgsid", 1001),
+            ("rkchannel", rkchannel),
+            ("cPlat", cplat),
+            ("uPlat", uplat),
+            ("userId", sguid),
+            ("appVer", app_ver),
+            ("dateVer", date_ver),
+            ("lastAccessTime", int(time.time())),
+            ("developmentAuthCode", DEVELOPMENT_AUTH_CODE),
+            ("idempotencyKey", str(uuid.uuid4())),
+            ("userAgent", 1),
+            ("gachaId", 1),
+            ("num", 10),
+            ("ticketItemId", 0),
+            ("shopIdIndex", 1),
+            ("gachaSubId", 409),
+            ("storyAdjustIds", "[]"),
+            ("selectBonusList", ""),
+            ("dataVer", data_ver),
+        ])
+
+        try:
+            gacha_payload = parse_fgo_payload(
+                post(gacha_url, gacha_form).text
+            )
+        except Exception as exc:
+            log_cb(f"友情免费十连请求异常: {exc}")
+            log_cb("无法确认服务器是否处理了请求，停止后续自动操作")
+            return payload, None
+
+        # 先更新会话种子，后续礼物领取和苹果合成继续使用新会话。
+        next_seed = _response_usk(gacha_payload)
+
+        if not next_seed:
+            log_cb("友情召唤响应未返回新 usk，停止后续自动操作")
+            return payload, None
+
+        usk = _next_usk(next_seed)
+
+        try:
+            gacha_success = response_detail(gacha_payload, "gacha_draw")
+        except FgoError as exc:
+            log_cb(f"友情免费十连失败: {exc}")
+            gacha_success = None
+
+        if gacha_success is not None:
+            gacha_infos = gacha_success.get("gachaInfos")
+
+            if not isinstance(gacha_infos, list):
+                log_cb("友情召唤成功响应缺少 gachaInfos")
+            elif len(gacha_infos) != 10:
+                log_cb(
+                    f"友情召唤结果数量异常: "
+                    f"预期 10 条，实际 {len(gacha_infos)} 条"
+                )
+            else:
+                log_cb("友情免费十连成功: 获得 10 件召唤结果")
+                for index, item in enumerate(gacha_infos, 1):
+                    if not isinstance(item, dict):
+                        continue
+
+                    item_type = item.get("type", "?")
+                    object_id = item.get("objectId", "?")
+                    item_num = item.get("num", 0)
+
+                    log_cb(
+                        f"  {index}/10: "
+                        f"type={item_type}, "
+                        f"objectId={object_id}, "
+                        f"数量={item_num}"
+                    )
+
+            # 检查服务器是否返回了更新后的免费召唤时间。
+            after_gacha = _find_user_gacha(gacha_payload, 1)
+
+            if after_gacha is None:
+                log_cb("提示: 召唤响应未包含更新后的 userGacha")
+            else:
+                try:
+                    after_free_at = int(
+                        after_gacha.get("freeDrawAt") or 0
+                    )
+                    if after_free_at > 0:
+                        log_cb(
+                            "友情免费次数状态已同步: "
+                            + datetime.fromtimestamp(
+                                after_free_at,
+                                timezone(timedelta(hours=8))
+                            ).strftime("%Y-%m-%d %H:%M:%S")
+                        )
+                    else:
+                        log_cb("提示: 服务器尚未返回有效 freeDrawAt")
+                except (TypeError, ValueError, OverflowError):
+                    log_cb("提示: 召唤响应中的 freeDrawAt 格式异常")
+                  
     # 5/6 可选: 自动领取普通礼物
     present_box = (
         (payload.get("cache") or {})
