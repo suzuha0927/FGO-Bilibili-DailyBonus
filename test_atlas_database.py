@@ -1,6 +1,6 @@
 
 # -*- coding: utf-8 -*-
-"""Atlas Academy CN 物品数据库独立验收。"""
+"""Atlas Academy CN 物品数据库及跨运行缓存验收。"""
 
 import json
 import item_database
@@ -8,64 +8,83 @@ import item_database
 
 def main():
     db_file = item_database.DATABASE_FILE
+    test_id = "4001"
 
     print("===== Atlas CN 数据库验收开始 =====")
 
-    # 测试一：确认现有缓存可以读取，且不需要网络。
     original_get = item_database.requests.get
 
     def blocked_get(*args, **kwargs):
-        raise AssertionError("缓存命中测试不应该发起网络请求")
+        raise AssertionError("本项测试不允许发起网络请求")
 
+    # 一、验证原有缓存读取
     item_database.requests.get = blocked_get
     try:
         name = item_database.get_item_name(9570300)
         assert name == "英灵结晶·明星之芙芙", (
-            f"已有缓存名称不正确: {name}"
+            f"已有缓存读取失败: {name}"
         )
-        print(f"[通过] 缓存读取: ID=9570300，名称={name}")
+        print(f"[通过] 原有缓存读取: 9570300 -> {name}")
     finally:
         item_database.requests.get = original_get
 
-    # 测试二：确保测试 ID 尚未存在于缓存。
+    # 二、检查本次运行启动时是否已经有 4001
     with db_file.open("r", encoding="utf-8") as f:
         database = json.load(f)
 
-    test_id = "4001"
-    if test_id in database.get("items", {}):
-        raise RuntimeError(
-            "测试 ID 4001 已在缓存中，无法验证 API 未命中查询。"
+    startup_name = database.get("items", {}).get(test_id)
+
+    if startup_name:
+        print(
+            f"[检测] 运行前缓存已包含 ID={test_id}: "
+            f"{startup_name}"
         )
+        print("[开始] 验证运行前恢复的缓存，不允许联网")
 
-    print(f"[开始] Atlas CN 在线查询: ID={test_id}")
+        item_database.requests.get = blocked_get
+        try:
+            name = item_database.get_item_name(int(test_id))
+            assert name == startup_name
+            print(
+                f"[通过] 跨运行缓存读取: "
+                f"ID={test_id}，名称={name}"
+            )
+        finally:
+            item_database.requests.get = original_get
 
-    # 测试三：在线查询并写入缓存。
-    name = item_database.get_item_name(int(test_id), print)
+    else:
+        print(f"[检测] 运行前缓存不包含 ID={test_id}")
+        print(f"[开始] Atlas CN 在线查询: ID={test_id}")
 
-    assert name and not name.startswith("未知物品"), (
-        f"Atlas 查询未得到有效名称: {name}"
-    )
-    print(f"[通过] Atlas 在线查询: ID={test_id}，名称={name}")
+        name = item_database.get_item_name(int(test_id), print)
 
-    # 测试四：确认结果确实写入 JSON 文件。
-    with db_file.open("r", encoding="utf-8") as f:
-        saved = json.load(f)
+        assert name and not name.startswith("未知物品"), (
+            f"Atlas 查询失败: {name}"
+        )
+        print(f"[通过] Atlas 在线查询: ID={test_id}，名称={name}")
 
-    assert saved.get("items", {}).get(test_id) == name, (
-        "查询结果没有正确写入 cn_items.json"
-    )
-    print(f"[通过] 缓存写入: ID={test_id}")
+        # 三、验证写入
+        with db_file.open("r", encoding="utf-8") as f:
+            saved = json.load(f)
 
-    # 测试五：屏蔽网络，再次查询，确认直接命中缓存。
-    item_database.requests.get = blocked_get
-    try:
-        cached_name = item_database.get_item_name(int(test_id))
-        assert cached_name == name
-        print(f"[通过] 二次缓存命中: ID={test_id}，名称={cached_name}")
-    finally:
-        item_database.requests.get = original_get
+        assert saved.get("items", {}).get(test_id) == name, (
+            "查询结果没有正确写入 cn_items.json"
+        )
+        print(f"[通过] JSON 缓存写入: ID={test_id}")
 
-    print("===== Atlas CN 数据库验收全部通过 =====")
+        # 四、屏蔽网络，验证本次运行内的缓存命中
+        item_database.requests.get = blocked_get
+        try:
+            cached_name = item_database.get_item_name(int(test_id))
+            assert cached_name == name
+            print(
+                f"[通过] 本次运行内缓存命中: "
+                f"ID={test_id}，名称={cached_name}"
+            )
+        finally:
+            item_database.requests.get = original_get
+
+    print("===== Atlas CN 数据库验收完成 =====")
 
 
 if __name__ == "__main__":
