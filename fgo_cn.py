@@ -15,6 +15,8 @@ import json
 import re
 import time
 import uuid
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from collections import OrderedDict
 from typing import Any
 from urllib.parse import unquote
@@ -253,15 +255,10 @@ def _next_usk(seed: str) -> str:
     """会话种子 -> 下一次请求的 usk (与 sgusk->usk 同一公式)。"""
     return hashlib.md5((FUNNY_KEY + seed).encode("utf-8")).hexdigest()
   
-def diagnose_friend_gacha(payload: dict[str, Any], log_cb=print) -> None:
-    """只读取 TopLogin 中的友情池状态，不执行召唤。"""
+
+def _friend_gacha_record(payload: dict[str, Any]) -> dict[str, Any] | None:
+    """从 TopLogin 缓存中读取常驻友情池 gachaId=1 的记录。"""
     cache = payload.get("cache") or {}
-    server_time = cache.get("serverTime")
-
-    log_cb("===== 常驻友情池状态诊断 =====")
-    log_cb(f"服务器时间戳: {server_time}")
-
-    found = False
 
     for section in ("replaced", "updated"):
         data = cache.get(section) or {}
@@ -271,48 +268,74 @@ def diagnose_friend_gacha(payload: dict[str, Any], log_cb=print) -> None:
             continue
 
         for record in records:
-            if not isinstance(record, dict):
-                continue
+            if (
+                isinstance(record, dict)
+                and str(record.get("gachaId")) == "1"
+            ):
+                return record
 
-            if str(record.get("gachaId")) != "1":
-                continue
+    return None
 
-            found = True
-            log_cb(f"userGacha 来源: cache.{section}")
-            log_cb(
-                "常驻友情池完整记录: "
-                + json.dumps(record, ensure_ascii=False)
-            )
 
-    if not found:
+def diagnose_friend_gacha(payload: dict[str, Any], log_cb=print) -> None:
+    """只读取常驻友情池状态，不执行召唤。"""
+    cache = payload.get("cache") or {}
+    record = _friend_gacha_record(payload)
+
+    log_cb("===== 常驻友情池状态诊断 =====")
+    log_cb(f"服务器时间戳: {cache.get('serverTime')}")
+
+    if record is None:
         log_cb("未找到 gachaId=1 的 userGacha 记录")
-
-    # 输出 userGame 中可能与友情点相关的字段。
-    for section in ("replaced", "updated"):
-        data = cache.get(section) or {}
-        games = data.get("userGame") or []
-
-        if not isinstance(games, list):
-            continue
-
-        for game in games:
-            if not isinstance(game, dict):
-                continue
-
-            fields = {
-                key: value
-                for key, value in game.items()
-                if any(word in key.lower()
-                       for word in ("friend", "point", "fp"))
-            }
-
-            if fields:
-                log_cb(
-                    f"userGame.{section}: "
-                    + json.dumps(fields, ensure_ascii=False)
-                )
+    else:
+        for key in (
+            "gachaId", "num", "tenNum",
+            "freeDrawAt", "updatedAt", "status",
+        ):
+            log_cb(f"{key}: {record.get(key)}")
 
     log_cb("===== 友情池诊断结束 =====")
+
+
+def _friend_gacha_free_status(
+    payload: dict[str, Any],
+) -> tuple[bool, str]:
+    """按游戏服务器日期判断常驻友情池当天是否尚有免费十连。"""
+    cache = payload.get("cache") or {}
+
+    try:
+        server_time = int(cache["serverTime"])
+    except (KeyError, TypeError, ValueError):
+        return False, "缺少有效服务器时间，安全跳过"
+
+    record = _friend_gacha_record(payload)
+    if record is None:
+        return False, "缺少常驻友情池状态记录，安全跳过"
+
+    try:
+        free_draw_at = int(record["freeDrawAt"])
+        if free_draw_at <= 0:
+            raise ValueError("freeDrawAt 无效")
+    except (KeyError, TypeError, ValueError):
+        return False, "freeDrawAt 无效，安全跳过"
+
+    tz = ZoneInfo("Asia/Shanghai")
+    server_date = datetime.fromtimestamp(server_time, tz).date()
+    draw_date = datetime.fromtimestamp(free_draw_at, tz).date()
+
+    if draw_date > server_date:
+        return False, (
+            f"freeDrawAt 日期 {draw_date} 晚于服务器日期 "
+            f"{server_date}，数据异常，安全跳过"
+        )
+
+    if draw_date == server_date:
+        return False, f"今天已使用免费十连（{draw_date}），跳过"
+
+    return True, (
+        f"免费十连可用：上次使用日期 {draw_date}，"
+        f"服务器日期 {server_date}"
+    )
 
 def _purchase_result(payload: dict[str, Any]) -> dict[str, Any]:
     """解析 shoppurchase 响应 (错误响应 nid 可能不是 purchase, 实测为 "0")。"""
@@ -649,7 +672,96 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
             log_cb("礼物盒为空，无需领取")
 
 
-    # 7/7 可选: AP -> 青铜果实 合成
+    # 7/8 常驻友情池每日免费十连
+    free_available, free_reason = _friend_gacha_free_status(payload)
+    log_cb(f"友情池免费状态: {free_reason}")
+
+    if free_available:
+        if not usk:
+            raise FgoError(
+                "友情池免费次数可用，但当前会话缺少有效 usk，取消召唤"
+            )
+
+        log_cb("开始常驻友情池免费十连…")
+
+        client_local = time.monotonic() - app_start
+        gacha_url = (
+            f"{host}/rongame_beta/rgfate/60_1001/ac.php"
+            f"?_userId={sguid}&_key=gachadraw"
+            f"&_clientLocalTime={client_local:.5f}"
+        )
+
+        gacha_form = OrderedDict([
+            ("ac", "action"),
+            ("key", "gachadraw"),
+            ("deviceid", device_id),
+            ("os", os_name),
+            ("ptype", ptype),
+            ("usk", usk),
+            ("umk", ""),
+            ("rgsid", 1001),
+            ("rkchannel", rkchannel),
+            ("cPlat", cplat),
+            ("uPlat", uplat),
+            ("userId", sguid),
+            ("appVer", app_ver),
+            ("dateVer", date_ver),
+            ("lastAccessTime", int(time.time())),
+            ("developmentAuthCode", DEVELOPMENT_AUTH_CODE),
+            ("idempotencyKey", str(uuid.uuid4())),
+            ("userAgent", 1),
+            ("gachaId", 1),
+            ("num", 10),
+            ("ticketItemId", 0),
+            ("shopIdIndex", 1),
+            ("gachaSubId", 409),
+            ("dataVer", data_ver),
+        ])
+
+        # 召唤请求只发送一次。网络异常时不重试，避免重复消费。
+        try:
+            gacha_payload = parse_fgo_payload(
+                post(gacha_url, gacha_form).text
+            )
+        except Exception as exc:
+            usk = ""
+            raise FgoError(
+                f"免费友情十连请求异常，未自动重试: "
+                f"{type(exc).__name__}: {exc}"
+            ) from exc
+
+        try:
+            gacha_success = response_detail(
+                gacha_payload, "gacha_draw"
+            )
+        except FgoError as exc:
+            next_seed = _response_usk(gacha_payload)
+            usk = _next_usk(next_seed) if next_seed else ""
+            raise FgoError(
+                f"免费友情十连未获得成功响应: {exc}"
+            ) from exc
+
+        gacha_infos = gacha_success.get("gachaInfos")
+        if not isinstance(gacha_infos, list) or len(gacha_infos) != 10:
+            next_seed = _response_usk(gacha_payload)
+            usk = _next_usk(next_seed) if next_seed else ""
+            raise FgoError(
+                "免费友情十连响应未包含预期的 10 条 gachaInfos；"
+                "为避免重复召唤，不自动重试"
+            )
+
+        next_seed = _response_usk(gacha_payload)
+        if not next_seed:
+            usk = ""
+            raise FgoError(
+                "免费友情十连响应缺少新 usk；"
+                "召唤结果已返回，但停止后续会话请求"
+            )
+
+        usk = _next_usk(next_seed)
+        log_cb("免费友情十连成功: 常驻友情池 10 次")
+    
+    # 8/8 可选: AP -> 青铜果实 合成
     apple: dict[str, Any] | None = None
     if apple_num > 0:
         apple = {"requested": apple_num, "converted": 0, "name": "", "errors": [],
