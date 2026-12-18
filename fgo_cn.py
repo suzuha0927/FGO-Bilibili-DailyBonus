@@ -15,6 +15,7 @@ import json
 import re
 import time
 import uuid
+from pathlib import Path
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from collections import OrderedDict
@@ -256,30 +257,110 @@ def _next_usk(seed: str) -> str:
     return hashlib.md5((FUNNY_KEY + seed).encode("utf-8")).hexdigest()
   
 
-def diagnose_gacha_pools(payload: dict[str, Any], log_cb=print) -> None:
-    """只读扫描 TopLogin 返回的全部 userGacha 卡池记录。"""
-    cache = payload.get("cache") or {}
-    server_time = cache.get("serverTime")
 
-    log_cb("===== 全部卡池免费次数诊断 =====")
+ATLAS_GACHA_EXPORT_URL = (
+    "https://api.atlasacademy.io/export/CN/nice_gacha.json"
+)
+GACHA_DATABASE_FILE = (
+    Path(__file__).resolve().parent / "data" / "cn_gacha.json"
+)
+GACHA_DATABASE_TTL = 12 * 60 * 60
+
+
+def _load_atlas_gacha_records(log_cb=print) -> list[dict[str, Any]] | None:
+    """读取 Atlas CN 卡池数据库，12 小时更新一次。"""
+    cached_records = None
+    cached_at = 0
+
+    if GACHA_DATABASE_FILE.exists():
+        try:
+            with GACHA_DATABASE_FILE.open("r", encoding="utf-8") as f:
+                cached = json.load(f)
+
+            if isinstance(cached, dict):
+                cached_at = int(cached.get("fetched_at") or 0)
+                cached_records = cached.get("records")
+
+            if not isinstance(cached_records, list):
+                cached_records = None
+        except (OSError, ValueError, TypeError):
+            cached_records = None
+
+    if cached_records and time.time() - cached_at < GACHA_DATABASE_TTL:
+        log_cb(f"Atlas 卡池数据库使用缓存: {len(cached_records)} 条")
+        return cached_records
 
     try:
-        server_timestamp = int(server_time)
-        server_dt = datetime.fromtimestamp(
-            server_timestamp, ZoneInfo("Asia/Shanghai")
+        response = requests.get(
+            ATLAS_GACHA_EXPORT_URL,
+            timeout=(10, 30),
         )
-        log_cb(
-            f"服务器时间: {server_dt.strftime('%Y-%m-%d %H:%M:%S')}"
-        )
-    except (TypeError, ValueError, OSError, OverflowError):
-        server_timestamp = None
-        log_cb(f"服务器时间无效: {server_time}")
+        response.raise_for_status()
+        raw = response.json()
 
-    total = 0
+        if isinstance(raw, list):
+            records = raw
+        elif isinstance(raw, dict):
+            records = None
+            for key in ("gachas", "data", "result"):
+                if isinstance(raw.get(key), list):
+                    records = raw[key]
+                    break
+
+            if records is None:
+                records = [
+                    value for value in raw.values()
+                    if isinstance(value, dict) and value.get("id") is not None
+                ]
+        else:
+            raise ValueError("Atlas 卡池数据格式不是列表或对象")
+
+        records = [
+            item for item in records
+            if isinstance(item, dict) and item.get("id") is not None
+        ]
+
+        if not records:
+            raise ValueError("Atlas 卡池数据为空或结构不符合预期")
+
+        GACHA_DATABASE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        temp_file = GACHA_DATABASE_FILE.with_suffix(".tmp")
+
+        with temp_file.open("w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "fetched_at": int(time.time()),
+                    "records": records,
+                },
+                f,
+                ensure_ascii=False,
+            )
+            f.write("\n")
+
+        temp_file.replace(GACHA_DATABASE_FILE)
+
+        log_cb(f"Atlas CN 卡池数据库更新成功: {len(records)} 条")
+        return records
+
+    except Exception as exc:
+        if cached_records:
+            log_cb(
+                f"Atlas 卡池数据库更新失败，使用旧缓存: {exc}"
+            )
+            return cached_records
+
+        log_cb(f"Atlas 卡池数据库获取失败，跳过卡池诊断: {exc}")
+        return None
+
+
+def _user_gacha_records(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """合并 TopLogin 的 userGacha，updated 优先于 replaced。"""
+    cache = payload.get("cache") or {}
+    result = {}
 
     for section in ("replaced", "updated"):
-        section_data = cache.get(section) or {}
-        records = section_data.get("userGacha") or []
+        data = cache.get(section) or {}
+        records = data.get("userGacha") or []
 
         if not isinstance(records, list):
             continue
@@ -288,43 +369,194 @@ def diagnose_gacha_pools(payload: dict[str, Any], log_cb=print) -> None:
             if not isinstance(record, dict):
                 continue
 
-            total += 1
-            gacha_id = record.get("gachaId", "未知")
-            free_draw_at = record.get("freeDrawAt")
+            gacha_id = record.get("gachaId")
+            if gacha_id not in (None, ""):
+                result[str(gacha_id)] = record
 
-            log_cb(
-                f"--- 卡池记录 #{total} "
-                f"(来源={section}, gachaId={gacha_id}) ---"
-            )
+    return result
 
-            # 输出记录中的全部字段，避免遗漏剧情池的特殊状态字段。
-            for key, value in record.items():
-                if key == "freeDrawAt":
-                    try:
-                        timestamp = int(value)
-                        if timestamp > 0:
-                            dt = datetime.fromtimestamp(
-                                timestamp, ZoneInfo("Asia/Shanghai")
-                            )
-                            readable = dt.strftime("%Y-%m-%d %H:%M:%S")
-                            log_cb(
-                                f"freeDrawAt: {value} ({readable})"
-                            )
-                        else:
-                            log_cb(f"freeDrawAt: {value} (未记录有效时间)")
-                    except (TypeError, ValueError, OSError, OverflowError):
-                        log_cb(f"freeDrawAt: {value} (无法解析)")
-                else:
-                    log_cb(f"{key}: {value}")
 
-            if free_draw_at is None:
-                log_cb("提示: 该记录没有 freeDrawAt 字段")
+def _gacha_is_story_pool(gacha: dict[str, Any]) -> bool:
+    """识别剧情召唤池，不把普通圣晶石卡池纳入诊断。"""
+    if str(gacha.get("type") or "").lower() != "stone":
+        return False
 
-    if total == 0:
-        log_cb("没有找到 userGacha 记录")
+    name = str(gacha.get("name") or "").strip().lower()
 
-    log_cb(f"卡池记录总数: {total}")
-    log_cb("===== 全部卡池诊断结束 =====")
+    keywords = (
+        "剧情召唤",
+        "剧情卡池",
+        "ストーリー召喚",
+        "story summon",
+        "story gacha",
+    )
+    return any(keyword in name for keyword in keywords)
+
+
+def _gacha_is_active(gacha: dict[str, Any], server_time: int) -> bool:
+    try:
+        opened_at = int(gacha.get("openedAt") or 0)
+        closed_at = int(gacha.get("closedAt") or 0)
+    except (TypeError, ValueError):
+        return False
+
+    if opened_at > 0 and server_time < opened_at:
+        return False
+
+    if closed_at > 0 and server_time > closed_at:
+        return False
+
+    return True
+
+
+def _format_free_draw_status(
+    record: dict[str, Any] | None,
+    server_time: int,
+    refresh_hour: int,
+    pool_type: str,
+) -> str:
+    if record is None:
+        return "TopLogin 未返回该卡池的账号状态记录"
+
+    try:
+        free_draw_at = int(record.get("freeDrawAt"))
+    except (TypeError, ValueError):
+        return "缺少有效 freeDrawAt，无法判断"
+
+    if free_draw_at <= 0:
+        return "freeDrawAt 为 0，尚无足够数据判断"
+
+    # 将刷新时刻作为每日周期边界。
+    server_day = (
+        datetime.fromtimestamp(
+            server_time - refresh_hour * 3600,
+            ZoneInfo("Asia/Shanghai"),
+        ).date()
+    )
+    draw_day = (
+        datetime.fromtimestamp(
+            free_draw_at - refresh_hour * 3600,
+            ZoneInfo("Asia/Shanghai"),
+        ).date()
+    )
+
+    if draw_day > server_day:
+        return f"时间异常：记录日期 {draw_day} 晚于当前周期 {server_day}"
+
+    if draw_day == server_day:
+        return f"本周期已使用（{draw_day}）"
+
+    if pool_type == "story":
+        return (
+            f"按每日 04:00 刷新规则推算：可能可用"
+            f"（上次使用 {draw_day}，需实测确认）"
+        )
+
+    return f"本日免费次数可用（上次使用 {draw_day}）"
+
+
+def diagnose_gacha_pools(
+    payload: dict[str, Any],
+    log_cb=print,
+) -> None:
+    """只诊断当前开放的友情点召唤池和剧情召唤池，不执行抽卡。"""
+    cache = payload.get("cache") or {}
+
+    try:
+        server_time = int(cache["serverTime"])
+    except (KeyError, TypeError, ValueError):
+        log_cb("卡池诊断跳过：TopLogin 缺少有效 serverTime")
+        return
+
+    tz = ZoneInfo("Asia/Shanghai")
+    server_dt = datetime.fromtimestamp(server_time, tz)
+
+    log_cb("===== 友情池及剧情池免费次数诊断 =====")
+    log_cb(f"服务器时间：{server_dt:%Y-%m-%d %H:%M:%S}")
+
+    atlas_records = _load_atlas_gacha_records(log_cb)
+    if atlas_records is None:
+        log_cb("===== 卡池诊断结束（缺少卡池主数据）=====")
+        return
+
+    user_records = _user_gacha_records(payload)
+
+    targets = []
+    for gacha in atlas_records:
+        gacha_type = str(gacha.get("type") or "")
+        is_friend = gacha_type == "friendPoint"
+        is_story = _gacha_is_story_pool(gacha)
+
+        if not (is_friend or is_story):
+            continue
+
+        if not _gacha_is_active(gacha, server_time):
+            continue
+
+        targets.append((gacha, "friend" if is_friend else "story"))
+
+    targets.sort(
+        key=lambda item: (
+            0 if item[1] == "friend" else 1,
+            int(item[0].get("id") or 0),
+        )
+    )
+
+    friend_count = 0
+    story_count = 0
+
+    for gacha, pool_type in targets:
+        gacha_id = str(gacha.get("id"))
+        name = str(gacha.get("name") or "未命名卡池")
+        record = user_records.get(gacha_id)
+
+        if pool_type == "friend":
+            friend_count += 1
+            label = "友情点召唤"
+            refresh_hour = 0
+        else:
+            story_count += 1
+            label = "剧情召唤"
+            refresh_hour = 4
+
+        status = _format_free_draw_status(
+            record,
+            server_time,
+            refresh_hour,
+            pool_type,
+        )
+
+        log_cb(f"[{label}] {name}")
+        log_cb(f"  gachaId: {gacha_id}")
+        log_cb(f"  Atlas type: {gacha.get('type')}")
+        log_cb(f"  freeDrawFlag: {gacha.get('freeDrawFlag')}")
+        log_cb(f"  openedAt: {gacha.get('openedAt')}")
+        log_cb(f"  closedAt: {gacha.get('closedAt')}")
+
+        if record is None:
+            log_cb(f"  免费状态: {status}")
+        else:
+            log_cb(f"  num: {record.get('num')}")
+            log_cb(f"  tenNum: {record.get('tenNum')}")
+            log_cb(f"  freeDrawAt: {record.get('freeDrawAt')}")
+            log_cb(f"  status: {record.get('status')}")
+            log_cb(f"  免费状态: {status}")
+
+    log_cb(
+        f"识别结果：友情点召唤 {friend_count} 个，"
+        f"剧情召唤 {story_count} 个"
+    )
+
+    if friend_count == 0:
+        log_cb("提示：没有识别到当前开放的友情点召唤池")
+
+    if story_count == 0:
+        log_cb(
+            "提示：没有通过卡池名称识别到当前开放的剧情召唤池；"
+            "暂不把普通圣晶石卡池误判为剧情池"
+        )
+
+    log_cb("===== 卡池诊断结束 =====")
 
 def _friend_gacha_record(payload: dict[str, Any]) -> dict[str, Any] | None:
     """从 TopLogin 缓存中读取常驻友情池 gachaId=1 的记录。"""
