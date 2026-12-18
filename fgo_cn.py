@@ -376,6 +376,110 @@ def _user_gacha_records(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return result
 
 
+def _diagnose_gacha_unlock_records(
+    payload: dict[str, Any],
+    log_cb=print,
+) -> None:
+    """只搜索限时友情池解锁条件涉及的任务记录，不执行任何游戏操作。"""
+
+    target_ids = {
+        "4000426",
+        "93040451",
+        "93040450",
+        "3001009",
+        "80495",
+    }
+
+    cache = payload.get("cache") or {}
+
+    # 只检查与剧情任务、活动剧情有关的缓存。
+    cache_names = (
+        "userQuestInfo",
+        "userQuestRecord",
+        "userEventMissionFix",
+        "userEventMission",
+        "userEventMissionRecord",
+    )
+
+    log_cb("===== 限时友情池解锁条件诊断 =====")
+    log_cb("目标条件 ID: " + ", ".join(sorted(target_ids)))
+
+    for section in ("replaced", "updated"):
+        section_data = cache.get(section) or {}
+
+        if not isinstance(section_data, dict):
+            continue
+
+        for cache_name in cache_names:
+            records = section_data.get(cache_name)
+
+            if records is None:
+                continue
+
+            if isinstance(records, (list, dict)):
+                count = len(records)
+            else:
+                count = 1
+
+            log_cb(
+                f"[{section}.{cache_name}] "
+                f"存在，记录数量: {count}"
+            )
+
+            matches = []
+
+            def walk(node, path):
+                if isinstance(node, dict):
+                    direct_hit = (
+                        any(str(key) in target_ids for key in node)
+                        or any(
+                            isinstance(value, (str, int))
+                            and str(value) in target_ids
+                            for value in node.values()
+                        )
+                    )
+
+                    if direct_hit:
+                        matches.append((path, node))
+
+                    for key, value in node.items():
+                        walk(value, f"{path}.{key}")
+
+                elif isinstance(node, list):
+                    for index, value in enumerate(node):
+                        walk(value, f"{path}[{index}]")
+
+            walk(records, cache_name)
+
+            if not matches:
+                log_cb("  未找到目标 ID 对应的直接记录")
+                continue
+
+            # 限制输出量，避免再次产生几百行日志。
+            log_cb(f"  命中记录: {len(matches)} 条")
+
+            for path, record in matches[:15]:
+                detail = json.dumps(
+                    record,
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                    default=str,
+                )
+
+                if len(detail) > 700:
+                    detail = detail[:700] + "...(截断)"
+
+                log_cb(f"  路径: {path}")
+                log_cb(f"  内容: {detail}")
+
+            if len(matches) > 15:
+                log_cb(
+                    f"  另有 {len(matches) - 15} 条记录未展开"
+                )
+
+    log_cb("===== 解锁条件诊断结束 =====")
+
+
 def _gacha_is_story_pool(gacha: dict[str, Any]) -> bool:
     """识别剧情召唤池，不把普通圣晶石卡池纳入诊断。"""
     if str(gacha.get("type") or "").lower() != "stone":
@@ -481,6 +585,8 @@ def diagnose_gacha_pools(
 
     user_records = _user_gacha_records(payload)
 
+    _diagnose_gacha_unlock_records(payload, log_cb)
+
     targets = []
     for gacha in atlas_records:
         gacha_type = str(gacha.get("type") or "")
@@ -531,15 +637,6 @@ def diagnose_gacha_pools(
         log_cb(f"  Atlas type: {gacha.get('type')}")
         log_cb(f"  freeDrawFlag: {gacha.get('freeDrawFlag')}")
 
-        if str(gacha_id) in {"14", "15", "16", "17", "18", "19"}:
-            log_cb(
-                "  Atlas 子池配置: "
-                + json.dumps(
-                    gacha.get("gachaSubs") or [],
-                    ensure_ascii=False,
-                    separators=(",", ":"),
-                )
-            )
 
         if record is None:
             log_cb(f"  免费状态: {status}")
