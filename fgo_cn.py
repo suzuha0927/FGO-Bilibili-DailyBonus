@@ -1237,6 +1237,30 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
 
         # 每个池子只发送一次，网络异常绝不自动重试。
         try:
+            log_cb(
+                "活动召唤请求参数: " + json.dumps(
+                    {
+                        key: event_gacha_form.get(key)
+                        for key in (
+                            "gachaId",
+                            "num",
+                            "ticketItemId",
+                            "shopIdIndex",
+                            "gachaSubId",
+                            "storyAdjustIds",
+                            "selectBonusList",
+                            "appVer",
+                            "dateVer",
+                            "dataVer",
+                            "rkchannel",
+                            "cPlat",
+                            "uPlat",
+                        )
+                    },
+                    ensure_ascii=False,
+                )
+            )
+
             event_payload = parse_fgo_payload(
                 post(event_gacha_url, event_gacha_form).text
             )
