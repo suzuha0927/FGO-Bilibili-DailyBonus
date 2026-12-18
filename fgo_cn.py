@@ -1281,8 +1281,15 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
                 "gacha_draw",
             )
         except FgoError as exc:
-            usk = _next_usk(next_seed) if next_seed else ""
             log_cb(f"活动召唤失败：{gacha_name}；{exc}")
+
+            if next_seed:
+                usk = _next_usk(next_seed)
+                log_cb("服务器已返回新 usk，继续测试下一个活动池")
+                continue
+
+            usk = ""
+            log_cb("失败响应没有新 usk，无法安全继续")
             log_cb("停止后续活动召唤")
             break
 
