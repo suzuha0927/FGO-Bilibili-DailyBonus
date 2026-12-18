@@ -13,6 +13,7 @@ import sys
 import time
 
 import fgo_cn
+from notification.report import write_report
 
 if hasattr(sys.stdout, "reconfigure"):
     try:
@@ -25,12 +26,13 @@ UPDATED_FILE = "updated_auth.json"
 REFRESH_THRESHOLD = 30 * 86400  # 剩余不足 30 天则刷新
 
 _START = time.time()
+_LOG_MESSAGES = []
 
 
 def log(msg: str) -> None:
-    """带时间戳的单行日志。"""
+    """带时间戳的单行日志，同时保留原始消息供通知报告使用。"""
+    _LOG_MESSAGES.append(str(msg))
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
-
 
 def log_cb(msg: str) -> None:
     """传给 fgo_cn 的日志回调。"""
@@ -184,7 +186,20 @@ def main() -> int:
             print(f"苹果合成: 跳过, {apple['errors'][0]}{eta_txt}")
         else:
             print(f"苹果合成: 未完成 ({'; '.join(apple['errors']) or '未知原因'}){tail}")
-    log(f"完成, 耗时 {time.time() - _START:.1f}s")
+    elapsed = time.time() - _START
+    log(f"完成, 耗时 {elapsed:.1f}s")
+
+    try:
+        write_report(
+            summary=summarize(payload),
+            log_messages=_LOG_MESSAGES,
+            apple=apple,
+            elapsed=elapsed,
+        )
+        log("详细通知报告生成成功")
+    except Exception as exc:
+        log(f"详细通知报告生成失败: {type(exc).__name__}: {exc}")
+
     return 0
 
 
