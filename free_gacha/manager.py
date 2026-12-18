@@ -156,10 +156,23 @@ def get_due_pools(payload, log_cb=print):
         else:
             log_cb(f"[跳过] {name}：{reason}")
 
+        # 优先测试与已成功抓包的 ID18 结构最接近的 ID19。
+    friend_test_order = {
+        19: 0,
+        14: 1,
+        15: 2,
+        16: 3,
+        17: 4,
+        18: 5,
+    }
+
     due.sort(
         key=lambda pool: (
             0 if pool.get("kind") == "friend" else 1,
-            int(pool["id"]),
+            friend_test_order.get(
+                int(pool["id"]),
+                100 + int(pool["id"]),
+            ),
         )
     )
 
