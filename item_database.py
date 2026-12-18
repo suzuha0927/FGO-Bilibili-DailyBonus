@@ -67,6 +67,21 @@ def _extract_name(payload: Any) -> str | None:
     return None
 
 
+def get_cached_item_names(item_ids: list[int | str]) -> dict[str, str]:
+    """只从本地 Atlas 缓存批量读取物品名称，不触发网络请求。"""
+    database = _load_database()
+    items = database.get("items") or {}
+
+    result = {}
+    for item_id in item_ids:
+        key = str(item_id)
+        name = items.get(key)
+        if isinstance(name, str) and name:
+            result[key] = name
+
+    return result
+
+
 def get_item_name(item_id: int, log_cb=None) -> str:
     """根据 Atlas CN 物品 ID 获取中文名称，并缓存结果。"""
 
