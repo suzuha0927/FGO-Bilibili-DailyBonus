@@ -530,15 +530,16 @@ def diagnose_gacha_pools(
         log_cb(f"  gachaId: {gacha_id}")
         log_cb(f"  Atlas type: {gacha.get('type')}")
         log_cb(f"  freeDrawFlag: {gacha.get('freeDrawFlag')}")
+
         if str(gacha_id) in {"14", "15", "16", "17", "18", "19"}:
-    log_cb(
-        "  Atlas 子池配置: "
-        + json.dumps(
-            gacha.get("gachaSubs") or [],
-            ensure_ascii=False,
-            separators=(",", ":"),
-        )
-    )
+            log_cb(
+                "  Atlas 子池配置: "
+                + json.dumps(
+                    gacha.get("gachaSubs") or [],
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                )
+            )
 
         if record is None:
             log_cb(f"  免费状态: {status}")
