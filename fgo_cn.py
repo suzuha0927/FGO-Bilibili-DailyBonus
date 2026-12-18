@@ -531,24 +531,6 @@ def diagnose_gacha_pools(
         log_cb(f"  Atlas type: {gacha.get('type')}")
         log_cb(f"  freeDrawFlag: {gacha.get('freeDrawFlag')}")
 
-        for key in (
-            "adjustId",
-            "pickupId",
-            "drawNum1",
-            "drawNum2",
-            "gachaSubs",
-            "storyAdjusts",
-            "flags",
-        ):
-            value = gacha.get(key)
-            log_cb(
-                f"  {key}: "
-                f"{json.dumps(value, ensure_ascii=False, separators=(',', ':'))}"
-            )
-
-        log_cb(f"  openedAt: {gacha.get('openedAt')}")
-        log_cb(f"  closedAt: {gacha.get('closedAt')}")
-
         if record is None:
             log_cb(f"  免费状态: {status}")
         else:
