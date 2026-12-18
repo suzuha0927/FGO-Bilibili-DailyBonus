@@ -25,6 +25,7 @@ from urllib.parse import unquote
 import requests
 
 from item_database import get_item_name
+from free_gacha.manager import get_due_pools
 
 # ---- B站 TV 端 OAuth(扫码登录用) ----
 TV_APPKEY = "4409e2ce8ffd12b8"
@@ -912,7 +913,6 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
     payload = parse_fgo_payload(post(url, form).text)
     response_detail(payload, "login")
     log_cb("TopLogin 完成")
-    diagnose_gacha_pools(payload, log_cb)
 
     # 初始化本轮会话 usk。礼物领取和苹果合成共用同一条会话链。
     seed = _response_usk(payload)
@@ -1146,8 +1146,114 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
 
         usk = _next_usk(next_seed)
         log_cb("免费友情十连成功: 常驻友情池 10 次")
-    
-    # 7/7 可选: AP -> 青铜果实 合成
+      
+    # 7/8 限时友情池及剧情池每日免费召唤
+    event_pools = get_due_pools(payload, log_cb)
+
+    for pool in event_pools:
+        if not usk:
+            log_cb("活动免费召唤停止：当前会话缺少有效 usk")
+            break
+
+        gacha_id = int(pool["id"])
+        draw_num = int(pool["num"])
+        gacha_name = str(pool.get("name") or gacha_id)
+
+        client_local = time.monotonic() - app_start
+
+        event_gacha_url = (
+            f"{host}/rongame_beta/rgfate/60_1001/ac.php"
+            f"?_userId={sguid}&_key=gachadraw"
+            f"&_clientLocalTime={client_local:.5f}"
+        )
+
+        event_gacha_form = OrderedDict([
+            ("ac", "action"),
+            ("key", "gachadraw"),
+            ("deviceid", device_id),
+            ("os", os_name),
+            ("ptype", ptype),
+            ("usk", usk),
+            ("umk", ""),
+            ("rgsid", 1001),
+            ("rkchannel", rkchannel),
+            ("cPlat", cplat),
+            ("uPlat", uplat),
+            ("storyAdjustIds", json.dumps(
+                pool.get("story_adjust_ids") or [],
+                separators=(",", ":"),
+            )),
+            ("selectBonusList", pool.get("select_bonus_list") or ""),
+            ("userId", sguid),
+            ("appVer", app_ver),
+            ("dateVer", date_ver),
+            ("lastAccessTime", int(time.time())),
+            ("developmentAuthCode", DEVELOPMENT_AUTH_CODE),
+            ("idempotencyKey", str(uuid.uuid4())),
+            ("userAgent", 1),
+            ("gachaId", gacha_id),
+            ("num", draw_num),
+            ("ticketItemId", int(pool.get("ticket_item_id", 0))),
+            ("shopIdIndex", int(pool.get("shop_id_index", 1))),
+            ("gachaSubId", int(pool.get("gacha_sub_id", 1))),
+            ("dataVer", data_ver),
+        ])
+
+        log_cb(f"开始活动免费召唤：{gacha_name}")
+
+        # 每个池子只发送一次，网络异常绝不自动重试。
+        try:
+            event_payload = parse_fgo_payload(
+                post(event_gacha_url, event_gacha_form).text
+            )
+        except Exception as exc:
+            usk = ""
+            log_cb(
+                f"活动召唤请求异常：{gacha_name}；"
+                f"{type(exc).__name__}: {exc}"
+            )
+            log_cb("为避免重复召唤，停止后续活动召唤")
+            break
+
+        next_seed = _response_usk(event_payload)
+
+        try:
+            event_success = response_detail(
+                event_payload,
+                "gacha_draw",
+            )
+        except FgoError as exc:
+            usk = _next_usk(next_seed) if next_seed else ""
+            log_cb(f"活动召唤失败：{gacha_name}；{exc}")
+            log_cb("停止后续活动召唤")
+            break
+
+        event_infos = event_success.get("gachaInfos")
+
+        if not isinstance(event_infos, list) or len(event_infos) != draw_num:
+            usk = _next_usk(next_seed) if next_seed else ""
+            log_cb(
+                f"活动召唤响应异常：{gacha_name}；"
+                f"预期 {draw_num} 条结果，"
+                f"实际 {len(event_infos) if isinstance(event_infos, list) else 0} 条"
+            )
+            log_cb("停止后续活动召唤，不自动重试")
+            break
+
+        if not next_seed:
+            usk = ""
+            log_cb(
+                f"活动召唤已返回结果，但缺少新 usk：{gacha_name}"
+            )
+            log_cb("停止后续活动召唤")
+            break
+
+        usk = _next_usk(next_seed)
+
+        draw_type = "免费十连" if draw_num == 10 else "免费单抽"
+        log_cb(f"活动召唤成功：{gacha_name}，{draw_type}")
+
+    # 8/8 可选: AP -> 青铜果实 合成
     apple: dict[str, Any] | None = None
     if apple_num > 0:
         apple = {"requested": apple_num, "converted": 0, "name": "", "errors": [],
