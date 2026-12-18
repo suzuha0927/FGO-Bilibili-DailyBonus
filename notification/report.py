@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """FGO 每日任务通知报告生成。"""
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,11 @@ TASK_PREFIXES = (
     "剧情召唤失败：",
     "商店购买成功：",
     "商店购买失败：",
+    "[跳过] 限时",
+)
+
+LIMITED_GACHA_SKIP_PATTERN = re.compile(
+    r"\[跳过\] 限时.+：本周期已使用(?:（\d{4}-\d{2}-\d{2}）)?"
 )
 
 
@@ -82,6 +88,11 @@ def _collect_task_results(log_messages: list[str]) -> list[str]:
             result.append(message)
             continue
 
+        if message.startswith("[跳过] 限时"):
+            if LIMITED_GACHA_SKIP_PATTERN.fullmatch(message):
+                result.append(message)
+            continue
+
         if message.startswith(TASK_PREFIXES):
             if message not in result:
                 result.append(message)
@@ -95,7 +106,30 @@ def build_report(
     apple: dict[str, Any] | None,
     elapsed: float,
 ) -> str:
-    """生成结构化每日运行报告。"""
+    """生成结构化每日运行报告。
+
+    >>> report = build_report(
+    ...     summary="",
+    ...     log_messages=[
+    ...         "[Atlas核对] ID=123：调试日志",
+    ...         "活动召唤请求参数: {'gachaId': 456}",
+    ...         "[跳过] 限时召唤卡池：本周期已使用（2026-12-18）",
+    ...         "[跳过] 限时召唤卡池：其他调试信息",
+    ...         "活动召唤成功：限时卡池，免费十连",
+    ...         "礼物领取成功: 英灵结晶·明星之芙芙 ×1",
+    ...     ],
+    ...     apple=None,
+    ...     elapsed=1,
+    ... )
+    >>> task_lines = [
+    ...     line for line in report.splitlines()
+    ...     if line.startswith(("[跳过] 限时", "活动召唤成功", "礼物领取成功"))
+    ... ]
+    >>> task_lines
+    ['[跳过] 限时召唤卡池：本周期已使用（2026-12-18）', '活动召唤成功：限时卡池，免费十连', '礼物领取成功: 英灵结晶·明星之芙芙 ×1']
+    >>> "[Atlas核对]" in report, "活动召唤请求参数" in report
+    (False, False)
+    """
 
     lines = [
         "【FGO 每日运行报告】",

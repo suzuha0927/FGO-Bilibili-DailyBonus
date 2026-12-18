@@ -71,15 +71,14 @@ def summarize(payload: dict) -> str:
             return records[0] if isinstance(records[0], dict) else {}
         return {}
 
-    user_game = (
-        first_record(replaced, "userGame")
-        or first_record(updated, "userGame")
-    )
+    def merged_record(key):
+        return {
+            **first_record(replaced, key),
+            **first_record(updated, key),
+        }
 
-    user_login = (
-        first_record(updated, "userLogin")
-        or first_record(replaced, "userLogin")
-    )
+    user_game = merged_record("userGame")
+    user_login = merged_record("userLogin")
 
     if user_game:
         name = user_game.get("name", "?")
@@ -102,7 +101,13 @@ def summarize(payload: dict) -> str:
         )
 
         try:
-            ap = fgo_cn.ap_state(payload)
+            # ap_state reads cache.replaced, so pass it the merged userGame snapshot.
+            ap_cache = dict(cache)
+            ap_replaced = dict(replaced)
+            ap_replaced["userGame"] = [user_game]
+            ap_cache["replaced"] = ap_replaced
+            ap_payload = {**payload, "cache": ap_cache}
+            ap = fgo_cn.ap_state(ap_payload)
             lines.append(f"当前 AP：{ap['ap']}/{ap['act_max']}")
         except Exception:
             lines.append("当前 AP：暂时无法解析")
@@ -113,10 +118,24 @@ def summarize(payload: dict) -> str:
             f"累计登录：{user_login.get('totalLoginCount', '?')} 天"
         )
 
-    # 从完整 userItem 快照读取库存。
-    user_items = replaced.get("userItem") or []
-    if not user_items:
-        user_items = updated.get("userItem") or []
+    # 合并完整快照与增量更新，updated 中的同 ID 记录优先。
+    user_items_by_id = {}
+    for section in (replaced, updated):
+        records = section.get("userItem") or []
+        if not isinstance(records, list):
+            continue
+
+        for item in records:
+            if not isinstance(item, dict) or item.get("itemId") is None:
+                continue
+
+            item_id = str(item["itemId"])
+            user_items_by_id[item_id] = {
+                **user_items_by_id.get(item_id, {}),
+                **item,
+            }
+
+    user_items = list(user_items_by_id.values())
 
     if isinstance(user_items, list) and user_items:
         item_ids = [
@@ -137,6 +156,7 @@ def summarize(payload: dict) -> str:
             "青苹果",
             "蓝苹果",
             "树苗",
+            "白方块",
             "圣杯",
             "稀有魔力棱镜",
             "友情点",
