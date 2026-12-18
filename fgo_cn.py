@@ -1183,6 +1183,54 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
       
     # 7/8 限时友情池及剧情池每日免费召唤
     event_pools = get_due_pools(payload, log_cb)
+    # 只读取三个目标池子的 Atlas 请求相关元数据，不扫描其他卡池。
+    atlas_records = _load_atlas_gacha_records(log_cb)
+
+    if atlas_records:
+        atlas_by_id = {
+            str(item.get("id")): item
+            for item in atlas_records
+            if isinstance(item, dict)
+        }
+
+        for target_id in ("14", "15", "19"):
+            gacha = atlas_by_id.get(target_id)
+
+            if not gacha:
+                log_cb(f"[Atlas核对] gachaId={target_id} 未找到")
+                continue
+
+            subs = []
+            for sub in gacha.get("gachaSubs") or []:
+                if isinstance(sub, dict):
+                    subs.append({
+                        key: sub.get(key)
+                        for key in (
+                            "id",
+                            "name",
+                            "adjustId",
+                            "pickupId",
+                            "drawNum1",
+                            "drawNum2",
+                        )
+                        if key in sub
+                    })
+
+            log_cb(
+                "[Atlas核对] " + json.dumps(
+                    {
+                        "gachaId": gacha.get("id"),
+                        "name": gacha.get("name"),
+                        "adjustId": gacha.get("adjustId"),
+                        "pickupId": gacha.get("pickupId"),
+                        "drawNum1": gacha.get("drawNum1"),
+                        "drawNum2": gacha.get("drawNum2"),
+                        "freeDrawFlag": gacha.get("freeDrawFlag"),
+                        "gachaSubs": subs,
+                    },
+                    ensure_ascii=False,
+                )
+            )
 
     for pool in event_pools:
         if not usk:
