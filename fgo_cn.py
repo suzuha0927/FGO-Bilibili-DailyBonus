@@ -230,15 +230,49 @@ def response_detail(payload: dict[str, Any], nid: str) -> dict[str, Any]:
     for item in payload.get("response") or []:
         if not isinstance(item, dict):
             continue
+
         if item.get("nid", "") == nid:
             code = str(item.get("resCode", ""))
             if code not in ("", "00"):
-                raise FgoError(f"FGO {nid or 'login'} 失败: resCode={code} detail={item.get('fail')}")
+                fail = item.get("fail")
+                detail = json.dumps(
+                    fail,
+                    ensure_ascii=False,
+                    default=str,
+                )[:600]
+                raise FgoError(
+                    f"FGO {nid or 'login'} 失败: "
+                    f"resCode={code} detail={detail}"
+                )
+
             success = item.get("success")
             return success if isinstance(success, dict) else item
-    errors = [f"{x.get('nid')}:{x.get('resCode')}" for x in payload.get("response") or []
-              if isinstance(x, dict) and str(x.get("resCode", "")) not in ("", "00")]
-    raise FgoError(f"FGO 响应中找不到 {nid!r}, error_codes={errors}")
+
+    errors = []
+
+    for item in payload.get("response") or []:
+        if not isinstance(item, dict):
+            continue
+
+        code = str(item.get("resCode", ""))
+        if code in ("", "00"):
+            continue
+
+        fail = item.get("fail")
+        detail = json.dumps(
+            fail,
+            ensure_ascii=False,
+            default=str,
+        )[:600]
+
+        errors.append(
+            f"{item.get('nid')}:{code} fail={detail}"
+        )
+
+    raise FgoError(
+        f"FGO 响应中找不到 {nid!r}, "
+        f"error_details={errors}"
+    )
 
 
 def _response_usk(payload: dict[str, Any]) -> str | None:
