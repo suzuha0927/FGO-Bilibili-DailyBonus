@@ -1260,7 +1260,7 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
                     ensure_ascii=False,
                 )
             )
-
+            continue
             event_payload = parse_fgo_payload(
                 post(event_gacha_url, event_gacha_form).text
             )
