@@ -13,7 +13,7 @@ import sys
 import time
 
 import fgo_cn
-from item_database import get_cached_item_names
+from item_database import get_cached_item_names, get_resource_inventory
 from notification.report import write_report
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -56,6 +56,35 @@ def save_auth(auth: dict, from_env: bool) -> None:
     else:
         with open(AUTH_FILE, "w", encoding="utf-8") as f:
             json.dump(auth, f, ensure_ascii=False, indent=2)
+
+
+def _format_resource_inventory_lines(
+    user_items: list[dict],
+    item_names: dict[str, str],
+) -> list[str]:
+    """格式化库存摘要；docstring 中的 SIM-* 数据仅用于模拟测试。
+
+    >>> _format_resource_inventory_lines(
+    ...     [{"itemId": "SIM-TICKET", "num": 5},
+    ...      {"itemId": "SIM-EVENT", "num": 9}],
+    ...     {"SIM-TICKET": "呼符", "SIM-EVENT": "呼符活动兑换券"},
+    ... )
+    ['', '资源库存：', '  呼符：5']
+    >>> _format_resource_inventory_lines(
+    ...     [{"itemId": "SIM-TICKET", "num": 5}],
+    ...     {},
+    ... )
+    ['', '资源库存：Atlas 本地缓存暂未匹配到目标物品']
+    """
+    inventory = get_resource_inventory(user_items, item_names)
+    if not inventory:
+        return ["", "资源库存：Atlas 本地缓存暂未匹配到目标物品"]
+
+    return [
+        "",
+        "资源库存：",
+        *(f"  {resource_name}：{quantity}" for resource_name, quantity in inventory),
+    ]
 
 
 def summarize(payload: dict) -> str:
@@ -145,52 +174,7 @@ def summarize(payload: dict) -> str:
         ]
 
         item_names = get_cached_item_names(item_ids)
-
-        # 只展示通知需要的资源，不输出几千条普通素材。
-        resource_keywords = (
-            "呼符",
-            "圣晶片",
-            "黄金果实",
-            "白银果实",
-            "青铜果实",
-            "青苹果",
-            "蓝苹果",
-            "树苗",
-            "白方块",
-            "圣杯",
-            "稀有魔力棱镜",
-            "友情点",
-        )
-
-        resource_lines = []
-        for item in user_items:
-            if not isinstance(item, dict):
-                continue
-
-            item_id = str(item.get("itemId", ""))
-            item_name = item_names.get(item_id)
-
-            if not item_name:
-                continue
-
-            if not any(word in item_name for word in resource_keywords):
-                continue
-
-            try:
-                num = int(item.get("num") or 0)
-            except (TypeError, ValueError):
-                continue
-
-            resource_lines.append((item_name, num))
-
-        if resource_lines:
-            lines.append("")
-            lines.append("资源库存：")
-            for item_name, num in sorted(resource_lines):
-                lines.append(f"  {item_name}：{num}")
-        else:
-            lines.append("")
-            lines.append("资源库存：Atlas 本地缓存暂未匹配到目标物品")
+        lines.extend(_format_resource_inventory_lines(user_items, item_names))
 
     for resp in payload.get("response") or []:
         if not isinstance(resp, dict):

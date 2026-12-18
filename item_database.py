@@ -22,6 +22,26 @@ TIMEOUT = (5, 12)
 DATA_DIR = Path(__file__).resolve().parent / "data"
 DATABASE_FILE = DATA_DIR / "cn_items.json"
 
+# Candidate exact names for display; Atlas CN spellings still need API confirmation.
+RESOURCE_NAME_ALIASES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("呼符", ("呼符",)),
+    ("圣晶片", ("圣晶片",)),
+    ("金苹果", ("金苹果", "黄金果实")),
+    ("银苹果", ("银苹果", "白银果实")),
+    ("铜苹果", ("铜苹果", "青铜果实")),
+    ("蓝苹果", ("蓝苹果", "青苹果")),
+    ("蓝苹果树苗", ("蓝苹果树苗", "青苹果树苗")),
+    ("白方块", ("白方块",)),
+    ("圣杯", ("圣杯",)),
+    ("友情点", ("友情点",)),
+)
+
+_RESOURCE_NAME_TO_LABEL = {
+    alias: label
+    for label, aliases in RESOURCE_NAME_ALIASES
+    for alias in aliases
+}
+
 
 def _load_database() -> dict[str, Any]:
     if not DATABASE_FILE.exists():
@@ -68,7 +88,20 @@ def _extract_name(payload: Any) -> str | None:
 
 
 def get_cached_item_names(item_ids: list[int | str]) -> dict[str, str]:
-    """只从本地 Atlas 缓存批量读取物品名称，不触发网络请求。"""
+    """只从本地 Atlas 缓存批量读取物品名称，不触发网络请求。
+
+    >>> from unittest.mock import patch
+    >>> simulated_cache = {
+    ...     "items": {
+    ...         "SIM-TICKET": "呼符",
+    ...         "SIM-EMPTY": "",
+    ...         "SIM-INVALID": 123,
+    ...     }
+    ... }
+    >>> with patch("item_database._load_database", return_value=simulated_cache):
+    ...     get_cached_item_names(["SIM-TICKET", "SIM-EMPTY", "SIM-INVALID", "MISSING"])
+    {'SIM-TICKET': '呼符'}
+    """
     database = _load_database()
     items = database.get("items") or {}
 
@@ -80,6 +113,64 @@ def get_cached_item_names(item_ids: list[int | str]) -> dict[str, str]:
             result[key] = name
 
     return result
+
+
+def get_resource_inventory(
+    user_items: list[dict[str, Any]],
+    item_names: dict[str, str],
+) -> list[tuple[str, int]]:
+    """从本地名称缓存中按精确名称提取目标资源库存。
+
+    名称通过精确白名单匹配，避免把名字相似的活动道具归为目标资源。
+    doctest 使用的 SIM-* ID 和名称仅为内存中的模拟数据，不会写入正式缓存。
+
+    >>> simulated_names = {
+    ...     "SIM-TICKET": "呼符",
+    ...     "SIM-FRAGMENT": "圣晶片",
+    ...     "SIM-GOLD-APPLE": "黄金果实",
+    ...     "SIM-SILVER-APPLE": "银苹果",
+    ...     "SIM-BRONZE-APPLE": "铜苹果",
+    ...     "SIM-BLUE-APPLE": "青苹果",
+    ...     "SIM-APPLE-SAPLING": "青苹果树苗",
+    ...     "SIM-WHITE-CUBE": "白方块",
+    ...     "SIM-GRAIL": "圣杯",
+    ...     "SIM-FRIEND-POINT": "友情点",
+    ...     "SIM-EVENT": "呼符活动兑换券",
+    ...     "SIM-RARE-PRISM": "稀有魔力棱镜",
+    ... }
+    >>> simulated_items = [
+    ...     {"itemId": item_id, "num": index}
+    ...     for index, item_id in enumerate(simulated_names, start=1)
+    ... ]
+    >>> get_resource_inventory(simulated_items, simulated_names)
+    [('呼符', 1), ('圣晶片', 2), ('金苹果', 3), ('银苹果', 4), ('铜苹果', 5), ('蓝苹果', 6), ('蓝苹果树苗', 7), ('白方块', 8), ('圣杯', 9), ('友情点', 10)]
+    """
+    inventory: dict[str, int] = {}
+
+    for item in user_items:
+        if not isinstance(item, dict) or item.get("itemId") is None:
+            continue
+
+        name = item_names.get(str(item["itemId"]))
+        if not isinstance(name, str):
+            continue
+
+        label = _RESOURCE_NAME_TO_LABEL.get(name.strip())
+        if label is None:
+            continue
+
+        try:
+            quantity = int(item.get("num") or 0)
+        except (TypeError, ValueError):
+            continue
+
+        inventory[label] = inventory.get(label, 0) + quantity
+
+    return [
+        (label, inventory[label])
+        for label, _aliases in RESOURCE_NAME_ALIASES
+        if label in inventory
+    ]
 
 
 def get_item_name(item_id: int, log_cb=None) -> str:
