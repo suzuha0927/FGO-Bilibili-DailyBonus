@@ -146,6 +146,7 @@ jobs:
               print("Discord 通知发送成功，HTTP", response.status)
           PY
           
+      
       - name: Send Qmsg notification
         if: ${{ always() && (failure() || github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && github.event.schedule == '5 17 * * *')) }}
         env:
@@ -187,12 +188,22 @@ jobs:
           else:
               trigger = event or "未知"
 
+          report_path = pathlib.Path("notification_report.txt")
           log_path = pathlib.Path("checkin.log")
-          if log_path.exists():
-              log = log_path.read_text(encoding="utf-8", errors="replace")
+
+          if report_path.exists():
+              log = report_path.read_text(
+                  encoding="utf-8",
+                  errors="replace",
+              )
+          elif log_path.exists():
+              log = log_path.read_text(
+                  encoding="utf-8",
+                  errors="replace",
+              )
               log = log[-1000:]
           else:
-              log = "没有找到签到日志文件。"
+              log = "没有找到签到报告或日志文件。"
 
           now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
@@ -202,7 +213,7 @@ jobs:
               f"触发方式：{trigger}\n"
               f"运行编号：#{run_number}\n"
               f"通知时间：{now}\n\n"
-              f"签到日志摘要：\n{log}"
+              f"任务执行报告：\n{log}"
           )
 
           msg = msg[:1800]
@@ -216,6 +227,7 @@ jobs:
               headers={"Content-Type": "application/x-www-form-urlencoded"},
               method="POST"
           )
+
           with urllib.request.urlopen(req, timeout=20) as response:
               print("Qmsg 通知发送成功，HTTP", response.status)
           PY
