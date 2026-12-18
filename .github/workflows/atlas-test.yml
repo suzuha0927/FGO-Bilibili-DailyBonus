@@ -16,6 +16,7 @@ on:
 
 jobs:
   atlas-test:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
 
     steps:
@@ -40,3 +41,181 @@ jobs:
 
       - name: Run Atlas database tests
         run: python -u test_atlas_database.py
+
+  resource-audit:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+
+    steps:
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Resolve Atlas and query CN item categories (read-only)
+        run: |
+          python - <<'PY'
+          import json
+          import socket
+          from urllib.parse import urlencode
+          from urllib.request import Request, urlopen
+
+          host = "api.atlasacademy.io"
+          # Official NiceItemType enum; repeated type params are handled as an IN filter.
+          item_types = (
+              "qp", "stone", "apRecover", "apAdd", "mana", "key",
+              "gachaClass", "gachaRelic", "gachaTicket", "limit",
+              "skillLvUp", "tdLvUp", "friendPoint", "eventPoint",
+              "eventItem", "questRewardQp", "chargeStone", "rpAdd",
+              "boostItem", "stoneFragments", "anonymous", "rarePri",
+              "costumeRelease", "itemSelect", "commandCardPrmUp",
+              "dice", "continueItem", "euqipSkillUseItem", "svtCoin",
+              "friendshipUpItem", "purePri", "tradeAp", "revivalItem",
+              "stormpod", "battleItem", "aniplexPlusChargeStone",
+              "purePriShopReset", "exchangeSvtCoin", "reduceTradeTime",
+              "eventPassiveSkillGiven", "classBoardResetItem",
+              "netmarbleChargeStone",
+          )
+          targets = {
+              "呼符": {
+                  "aliases": ("呼符",),
+                  "related": ("呼符",),
+              },
+              "圣晶片": {
+                  "aliases": ("圣晶片",),
+                  "related": ("圣晶片",),
+              },
+              "金苹果": {
+                  "aliases": ("金苹果", "黄金果实"),
+                  "related": ("金苹果", "黄金果实"),
+              },
+              "银苹果": {
+                  "aliases": ("银苹果", "白银果实"),
+                  "related": ("银苹果", "白银果实"),
+              },
+              "铜苹果": {
+                  "aliases": ("铜苹果", "青铜果实"),
+                  "related": ("铜苹果", "青铜果实"),
+              },
+              "蓝苹果": {
+                  "aliases": ("蓝苹果", "青苹果"),
+                  "related": ("蓝苹果", "青苹果"),
+              },
+              "蓝苹果树苗": {
+                  "aliases": ("蓝苹果树苗", "青苹果树苗"),
+                  "related": ("蓝苹果树苗", "青苹果树苗", "树苗", "苗木"),
+              },
+              "白方块": {
+                  "aliases": ("白方块",),
+                  "related": ("白方块", "方块", "稀有魔力棱镜"),
+              },
+              "圣杯": {
+                  "aliases": ("圣杯",),
+                  "related": ("圣杯",),
+              },
+              "友情点": {
+                  "aliases": ("友情点",),
+                  "related": ("友情点",),
+              },
+          }
+
+          addresses = set()
+          for family, label in (
+              (socket.AF_INET, "A"),
+              (socket.AF_INET6, "AAAA"),
+          ):
+              try:
+                  results = socket.getaddrinfo(
+                      host, 443, family, socket.SOCK_STREAM
+                  )
+                  values = sorted({result[4][0] for result in results})
+                  addresses.update(values)
+                  print(f"DNS_{label}={values}")
+              except socket.gaierror as exc:
+                  print(f"DNS_{label}_ERROR={exc}")
+
+          if not addresses:
+              raise SystemExit("Atlas DNS returned no usable address; API not queried")
+
+          query = urlencode([("type", item_type) for item_type in item_types])
+          url = f"https://{host}/nice/CN/item/search?{query}"
+          request = Request(
+              url,
+              headers={
+                  "Accept": "application/json",
+                  "User-Agent": "FGO-Bilibili-DailyBonus read-only resource audit",
+              },
+          )
+
+          with urlopen(request, timeout=30) as response:
+              print(f"HTTP_STATUS={response.status}")
+              print(f"CONTENT_TYPE={response.headers.get('Content-Type', '')}")
+              payload = json.load(response)
+
+          if not isinstance(payload, list):
+              raise SystemExit(
+                  f"Unexpected Atlas response shape: {type(payload).__name__}"
+              )
+
+          items = []
+          malformed_count = 0
+          for entry in payload:
+              if (
+                  not isinstance(entry, dict)
+                  or "id" not in entry
+                  or not isinstance(entry.get("name"), str)
+                  or not isinstance(entry.get("type"), str)
+              ):
+                  malformed_count += 1
+                  continue
+              items.append({
+                  "id": entry["id"],
+                  "name": entry["name"],
+                  "type": entry["type"],
+              })
+
+          print(f"SEARCH_TYPE_COUNT={len(item_types)}")
+          print(f"ITEM_RESULT_COUNT={len(items)}")
+          if malformed_count:
+              raise SystemExit(
+                  f"API returned {malformed_count} entries without valid id/name/type"
+              )
+
+          def emit(label, status, rows):
+              print(f"TARGET={label} STATUS={status} COUNT={len(rows)}")
+              for row in sorted(rows, key=lambda value: str(value["id"])):
+                  print(
+                      "ITEM="
+                      + json.dumps(row, ensure_ascii=False, sort_keys=True)
+                  )
+
+          for label, rules in targets.items():
+              aliases = {name.strip() for name in rules["aliases"]}
+              related_terms = rules["related"]
+              exact = [
+                  item for item in items
+                  if item["name"].strip() in aliases
+              ]
+              related = [
+                  item for item in items
+                  if item not in exact
+                  and any(term in item["name"] for term in related_terms)
+              ]
+
+              if len(exact) == 1:
+                  emit(label, "ONE_EXACT_NAME_MATCH", exact)
+              elif exact:
+                  emit(label, "AMBIGUOUS_EXACT_NAME", exact)
+              elif related:
+                  emit(label, "RELATED_CANDIDATES_ONLY_REVIEW_REQUIRED", related)
+              else:
+                  emit(label, "NOT_FOUND", [])
+
+              if exact and related:
+                  emit(f"{label}（未计入的相似名称）", "RELATED_NOT_EQUIVALENT", related)
+
+          print("CACHE_WRITE=NONE")
+          PY
