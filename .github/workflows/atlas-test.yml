@@ -217,5 +217,55 @@ jobs:
               if exact and related:
                   emit(f"{label}（未计入的相似名称）", "RELATED_NOT_EQUIVALENT", related)
 
+          def emit_full(label, rows):
+              print(f"DETAIL_SET={label} COUNT={len(rows)}")
+              for row in sorted(rows, key=lambda value: str(value.get("id", ""))):
+                  print(
+                      "DETAIL="
+                      + json.dumps(row, ensure_ascii=False, sort_keys=True)
+                  )
+
+          detail_ids = (11, 16, 100, 101, 102, 103, 104)
+          for item_id in detail_ids:
+              detail_url = f"https://{host}/nice/CN/item/{item_id}"
+              detail_request = Request(
+                  detail_url,
+                  headers={
+                      "Accept": "application/json",
+                      "User-Agent": "FGO-Bilibili-DailyBonus read-only resource audit",
+                  },
+              )
+              with urlopen(detail_request, timeout=30) as response:
+                  detail = json.load(response)
+              if not isinstance(detail, dict) or detail.get("id") != item_id:
+                  raise SystemExit(
+                      f"Unexpected detail response for ID {item_id}: "
+                      f"{type(detail).__name__}"
+                  )
+              print(
+                  "ITEM_DETAIL="
+                  + json.dumps(detail, ensure_ascii=False, sort_keys=True)
+              )
+
+          fruit_seedling_rows = [
+              entry for entry in payload
+              if isinstance(entry, dict)
+              and isinstance(entry.get("name"), str)
+              and ("果实" in entry["name"] or "树苗" in entry["name"])
+          ]
+          emit_full("名称包含果实或树苗", fruit_seedling_rows)
+
+          white_cube_candidates = [
+              entry for entry in payload
+              if isinstance(entry, dict)
+              and isinstance(entry.get("name"), str)
+              and any(
+                  term in entry["name"]
+                  for term in ("白方块", "方块", "白色", "魔力棱镜")
+              )
+          ]
+          emit_full("白方块候选（不预设等同）", white_cube_candidates)
+          print("WHITE_CUBE_EXCLUDED_ID=18（稀有魔力棱镜，不作为白方块确认项）")
+
           print("CACHE_WRITE=NONE")
           PY
