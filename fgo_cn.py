@@ -1189,14 +1189,6 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
                 break
 
 
-            if next_seed:
-                usk = _next_usk(next_seed)
-            else:
-                # 当前请求成功但服务器没有返回新种子，不能继续使用旧 usk。
-                usk = ""
-                log_cb("礼物领取响应未返回新 usk，停止后续请求")
-                break
-
         log_cb(f"礼物领取结束: 成功 {present_received}/{len(present_gifts)} 件")
 
     else:
