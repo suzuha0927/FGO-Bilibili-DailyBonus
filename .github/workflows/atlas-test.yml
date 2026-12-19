@@ -485,6 +485,22 @@ jobs:
                       )
               return data, status
 
+          def discover_smw_properties(source):
+              properties = set()
+              for match in re.finditer(r"#set\s*:\s*", source, re.I):
+                  section = source[match.end():]
+                  end = section.find("}}[[分类")
+                  if end >= 0:
+                      section = section[:end]
+                  properties.update(
+                      name.strip()
+                      for name in re.findall(
+                          r"(?:^|\|)\s*([^|{}=]+?)\s*=\s*\{\{\{",
+                          section,
+                      )
+                  )
+              return properties
+
           siteinfo, status = api_get(
               "siteinfo",
               {
@@ -633,6 +649,9 @@ jobs:
                       exact[0] if exact else hits[0]
                   )
 
+          if "道具一览" in selected_pages:
+              selected_pages["道具一览"] = {"title": "道具一览"}
+
           page_titles = list(dict.fromkeys(
               str(hit["title"])
               for hit in selected_pages.values()
@@ -721,13 +740,7 @@ jobs:
                           + source[:1600].replace("\n", "\\n")
                       )
 
-                      for match in re.finditer(
-                          r"#set\s*:\s*([^}]+)", source, re.I
-                      ):
-                          for assignment in match.group(1).split("|"):
-                              prop = assignment.split("=", 1)[0].strip()
-                              if prop and not prop.startswith("_"):
-                                  property_names.add(prop)
+                      property_names.update(discover_smw_properties(source))
                       for match in re.finditer(
                           r"#cargo_(?:declare|store|query)\s*:\s*([^}]+)",
                           source,
@@ -791,13 +804,7 @@ jobs:
                               sort_keys=True,
                           )
                       )
-                      for match in re.finditer(
-                          r"#set\s*:\s*([^}]+)", source, re.I
-                      ):
-                          for assignment in match.group(1).split("|"):
-                              prop = assignment.split("=", 1)[0].strip()
-                              if prop and not prop.startswith("_"):
-                                  property_names.add(prop)
+                      property_names.update(discover_smw_properties(source))
                       for match in re.finditer(
                           r"#cargo_(?:declare|store|query)\s*:\s*([^}]+)",
                           source,
@@ -916,7 +923,7 @@ jobs:
                       f"cargo-fields-{table}",
                       {
                           "action": "cargofields",
-                          "tables": table,
+                          "table": table,
                       },
                   )
                   if (
