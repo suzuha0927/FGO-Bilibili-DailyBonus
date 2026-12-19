@@ -1100,6 +1100,7 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
                 log_cb(f"礼物 {present_id} 请求失败: {exc}")
                 break
 
+
             # 无论领取成功与否，都优先提取服务器返回的新会话种子。
             next_seed = _response_usk(receive_payload)
 
@@ -1113,6 +1114,63 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
                 log_cb(f"礼物 {present_id} 领取失败: {exc}")
                 break
 
+            # 必须检查 present_receive 自身的 success，
+            # 不能仅凭 resCode=00 就认定领取成功。
+            receive_response = next(
+                (
+                    item for item in receive_payload.get("response") or []
+                    if isinstance(item, dict)
+                    and item.get("nid") == "present_receive"
+                ),
+                None,
+            )
+
+            receive_success = (
+                receive_response.get("success")
+                if isinstance(receive_response, dict)
+                else None
+            )
+
+            if not isinstance(receive_success, dict):
+                if next_seed:
+                    usk = _next_usk(next_seed)
+                else:
+                    usk = ""
+                log_cb(
+                    f"礼物 {present_id} 领取结果未知: "
+                    "响应缺少有效的 success 对象，不计入成功"
+                )
+                break
+
+            # 已通过真实抓包确认：overflowType=1 对应仓库已满。
+            overflow_type = receive_success.get("overflowType")
+
+            if str(overflow_type) == "1":
+                if next_seed:
+                    usk = _next_usk(next_seed)
+                else:
+                    usk = ""
+
+                log_cb(
+                    f"礼物 {present_id} 领取失败: 仓库已满"
+                    "，请先整理对应仓库，停止本轮后续礼物领取"
+                )
+                break
+
+            # 其他非零溢出类型尚未确认含义，不能擅自记为成功。
+            if overflow_type not in (None, 0, "0", ""):
+                if next_seed:
+                    usk = _next_usk(next_seed)
+                else:
+                    usk = ""
+
+                log_cb(
+                    f"礼物 {present_id} 领取结果未知: "
+                    f"未识别的 overflowType={overflow_type!r}，"
+                    "不计入成功"
+                )
+                break
+
             present_received += 1
 
             item_name = get_item_name(
@@ -1120,6 +1178,16 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
                 log_cb=log_cb,
             )
             log_cb(f"礼物领取成功: {item_name} ×{gift_info['num']}")
+
+            if next_seed:
+                usk = _next_usk(next_seed)
+            else:
+                # 当前请求已返回正常领取响应，但没有新会话种子。
+                # 本次领取计入成功，停止后续请求。
+                usk = ""
+                log_cb("礼物领取响应未返回新 usk，停止后续请求")
+                break
+
 
             if next_seed:
                 usk = _next_usk(next_seed)
