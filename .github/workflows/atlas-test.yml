@@ -96,21 +96,33 @@ jobs:
                   "aliases": ("银苹果", "白银果实"),
                   "related": ("银苹果", "白银果实"),
               },
-              "铜苹果": {
-                  "aliases": ("铜苹果", "青铜果实"),
-                  "related": ("铜苹果", "青铜果实"),
+              "赤铜果实": {
+                  "aliases": ("赤铜果实",),
+                  "related": ("赤铜果实",),
               },
               "蓝苹果": {
-                  "aliases": ("蓝苹果", "青苹果"),
-                  "related": ("蓝苹果", "青苹果"),
+                  "aliases": ("蓝苹果", "青苹果", "青铜果实"),
+                  "related": ("蓝苹果", "青苹果", "青铜果实"),
+                  "exclude": {
+                      102: "赤铜果实是回复 10 AP 的独立物品，不是蓝苹果",
+                      6546: "悠久果实是技能强化素材，不是苹果",
+                  },
               },
               "蓝苹果树苗": {
-                  "aliases": ("蓝苹果树苗", "青苹果树苗"),
-                  "related": ("蓝苹果树苗", "青苹果树苗", "树苗", "苗木"),
+                  "aliases": ("蓝苹果树苗", "青苹果树苗", "青铜树苗"),
+                  "related": (
+                      "蓝苹果树苗", "青苹果树苗", "青铜树苗", "树苗", "苗木"
+                  ),
               },
               "白方块": {
-                  "aliases": ("白方块",),
-                  "related": ("白方块", "方块", "稀有魔力棱镜"),
+                  "aliases": ("白方块", "纯净棱镜"),
+                  "related": (
+                      "白方块", "方块", "纯净棱镜", "魔力棱镜"
+                  ),
+                  "exclude": {
+                      3: "魔力棱镜是 mana，不是纯净棱镜",
+                      18: "稀有魔力棱镜是 rarePri，不是纯净棱镜",
+                  },
               },
               "圣杯": {
                   "aliases": ("圣杯",),
@@ -217,6 +229,18 @@ jobs:
               if exact and related:
                   emit(f"{label}（未计入的相似名称）", "RELATED_NOT_EQUIVALENT", related)
 
+              for excluded_id, reason in rules.get("exclude", {}).items():
+                  excluded_rows = [
+                      item for item in items if item["id"] == excluded_id
+                  ]
+                  if excluded_rows:
+                      emit(f"{label} 排除：{reason}", "EXPLICITLY_EXCLUDED", excluded_rows)
+                  else:
+                      print(
+                          f"EXPLICIT_EXCLUSION id={excluded_id} "
+                          f"target={label} STATUS=NOT_IN_API_SEARCH"
+                      )
+
           def emit_full(label, rows):
               print(f"DETAIL_SET={label} COUNT={len(rows)}")
               for row in sorted(rows, key=lambda value: str(value.get("id", ""))):
@@ -265,7 +289,10 @@ jobs:
               )
           ]
           emit_full("白方块候选（不预设等同）", white_cube_candidates)
-          print("WHITE_CUBE_EXCLUDED_ID=18（稀有魔力棱镜，不作为白方块确认项）")
+          print(
+              "WHITE_CUBE_EXCLUSIONS=ID 3 魔力棱镜（type=mana）, "
+              "ID 18 稀有魔力棱镜（type=rarePri）；均非白方块"
+          )
 
           pure_pri_url = f"https://{host}/nice/CN/item/search?type=purePri"
           pure_pri_request = Request(
