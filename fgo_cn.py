@@ -12,14 +12,21 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import re
 import time
 import uuid
+from pathlib import Path
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from collections import OrderedDict
 from typing import Any
 from urllib.parse import unquote
 
 import requests
+
+from item_database import get_item_name, get_gacha_object_name
+from free_gacha.manager import get_due_pools
 
 # ---- B站 TV 端 OAuth(扫码登录用) ----
 TV_APPKEY = "4409e2ce8ffd12b8"
@@ -70,6 +77,47 @@ PLATFORMS: dict[str, dict[str, Any]] = {
 class FgoError(RuntimeError):
     pass
 
+def _format_gacha_results(
+    gacha_infos: list[dict[str, Any]],
+    log_cb=None,
+) -> str:
+    """将本次召唤响应中的结果按名称合并数量。"""
+
+    results: dict[str, int] = {}
+
+    for info in gacha_infos:
+        if not isinstance(info, dict):
+            continue
+
+        object_type = info.get("type")
+        object_id = info.get("objectId")
+
+        if object_id is None:
+            continue
+
+        try:
+            quantity = int(info.get("num") or 1)
+        except (TypeError, ValueError):
+            quantity = 1
+
+        if quantity <= 0:
+            continue
+
+        name = get_gacha_object_name(
+            object_type,
+            object_id,
+            log_cb=log_cb,
+        )
+
+        results[name] = results.get(name, 0) + quantity
+
+    if not results:
+        return "未能解析召唤结果"
+
+    return "、".join(
+        f"{name} ×{quantity}"
+        for name, quantity in results.items()
+    )
 
 # ================= B站扫码授权 =================
 
@@ -224,15 +272,49 @@ def response_detail(payload: dict[str, Any], nid: str) -> dict[str, Any]:
     for item in payload.get("response") or []:
         if not isinstance(item, dict):
             continue
+
         if item.get("nid", "") == nid:
             code = str(item.get("resCode", ""))
             if code not in ("", "00"):
-                raise FgoError(f"FGO {nid or 'login'} 失败: resCode={code} detail={item.get('fail')}")
+                fail = item.get("fail")
+                detail = json.dumps(
+                    fail,
+                    ensure_ascii=False,
+                    default=str,
+                )[:600]
+                raise FgoError(
+                    f"FGO {nid or 'login'} 失败: "
+                    f"resCode={code} detail={detail}"
+                )
+
             success = item.get("success")
             return success if isinstance(success, dict) else item
-    errors = [f"{x.get('nid')}:{x.get('resCode')}" for x in payload.get("response") or []
-              if isinstance(x, dict) and str(x.get("resCode", "")) not in ("", "00")]
-    raise FgoError(f"FGO 响应中找不到 {nid!r}, error_codes={errors}")
+
+    errors = []
+
+    for item in payload.get("response") or []:
+        if not isinstance(item, dict):
+            continue
+
+        code = str(item.get("resCode", ""))
+        if code in ("", "00"):
+            continue
+
+        fail = item.get("fail")
+        detail = json.dumps(
+            fail,
+            ensure_ascii=False,
+            default=str,
+        )[:600]
+
+        errors.append(
+            f"{item.get('nid')}:{code} fail={detail}"
+        )
+
+    raise FgoError(
+        f"FGO 响应中找不到 {nid!r}, "
+        f"error_details={errors}"
+    )
 
 
 def _response_usk(payload: dict[str, Any]) -> str | None:
@@ -250,7 +332,478 @@ def _response_usk(payload: dict[str, Any]) -> str | None:
 def _next_usk(seed: str) -> str:
     """会话种子 -> 下一次请求的 usk (与 sgusk->usk 同一公式)。"""
     return hashlib.md5((FUNNY_KEY + seed).encode("utf-8")).hexdigest()
+  
 
+
+ATLAS_GACHA_EXPORT_URL = (
+    "https://api.atlasacademy.io/export/CN/nice_gacha.json"
+)
+GACHA_DATABASE_FILE = (
+    Path(__file__).resolve().parent / "data" / "cn_gacha.json"
+)
+GACHA_DATABASE_TTL = 12 * 60 * 60
+
+
+def _atlas_gacha_debug_enabled() -> bool:
+    return os.environ.get("FGO_DEBUG_ATLAS_GACHA", "").strip() == "1"
+
+
+def _load_atlas_gacha_records(log_cb=print) -> list[dict[str, Any]] | None:
+    """读取 Atlas CN 卡池数据库，12 小时更新一次。"""
+    cached_records = None
+    cached_at = 0
+
+    if GACHA_DATABASE_FILE.exists():
+        try:
+            with GACHA_DATABASE_FILE.open("r", encoding="utf-8") as f:
+                cached = json.load(f)
+
+            if isinstance(cached, dict):
+                cached_at = int(cached.get("fetched_at") or 0)
+                cached_records = cached.get("records")
+
+            if not isinstance(cached_records, list):
+                cached_records = None
+        except (OSError, ValueError, TypeError):
+            cached_records = None
+
+    if cached_records and time.time() - cached_at < GACHA_DATABASE_TTL:
+        log_cb(f"Atlas 卡池数据库使用缓存: {len(cached_records)} 条")
+        return cached_records
+
+    try:
+        response = requests.get(
+            ATLAS_GACHA_EXPORT_URL,
+            timeout=(10, 30),
+        )
+        response.raise_for_status()
+        raw = response.json()
+
+        if isinstance(raw, list):
+            records = raw
+        elif isinstance(raw, dict):
+            records = None
+            for key in ("gachas", "data", "result"):
+                if isinstance(raw.get(key), list):
+                    records = raw[key]
+                    break
+
+            if records is None:
+                records = [
+                    value for value in raw.values()
+                    if isinstance(value, dict) and value.get("id") is not None
+                ]
+        else:
+            raise ValueError("Atlas 卡池数据格式不是列表或对象")
+
+        records = [
+            item for item in records
+            if isinstance(item, dict) and item.get("id") is not None
+        ]
+
+        if not records:
+            raise ValueError("Atlas 卡池数据为空或结构不符合预期")
+
+        GACHA_DATABASE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        temp_file = GACHA_DATABASE_FILE.with_suffix(".tmp")
+
+        with temp_file.open("w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "fetched_at": int(time.time()),
+                    "records": records,
+                },
+                f,
+                ensure_ascii=False,
+            )
+            f.write("\n")
+
+        temp_file.replace(GACHA_DATABASE_FILE)
+
+        log_cb(f"Atlas CN 卡池数据库更新成功: {len(records)} 条")
+        return records
+
+    except Exception as exc:
+        if cached_records:
+            log_cb(
+                f"Atlas 卡池数据库更新失败，使用旧缓存: {exc}"
+            )
+            return cached_records
+
+        log_cb(f"Atlas 卡池数据库获取失败，跳过卡池诊断: {exc}")
+        return None
+
+
+def _user_gacha_records(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """合并 TopLogin 的 userGacha，updated 优先于 replaced。"""
+    cache = payload.get("cache") or {}
+    result = {}
+
+    for section in ("replaced", "updated"):
+        data = cache.get(section) or {}
+        records = data.get("userGacha") or []
+
+        if not isinstance(records, list):
+            continue
+
+        for record in records:
+            if not isinstance(record, dict):
+                continue
+
+            gacha_id = record.get("gachaId")
+            if gacha_id not in (None, ""):
+                result[str(gacha_id)] = record
+
+    return result
+
+
+def _diagnose_gacha_unlock_records(
+    payload: dict[str, Any],
+    log_cb=print,
+) -> None:
+    """只搜索限时友情池解锁条件涉及的任务记录，不执行任何游戏操作。"""
+
+    target_ids = {
+        "4000426",
+        "93040451",
+        "93040450",
+        "3001009",
+        "80495",
+    }
+
+    cache = payload.get("cache") or {}
+
+    # 只检查与剧情任务、活动剧情有关的缓存。
+    cache_names = (
+        "userQuestInfo",
+        "userQuestRecord",
+        "userEventMissionFix",
+        "userEventMission",
+        "userEventMissionRecord",
+    )
+
+    log_cb("===== 限时友情池解锁条件诊断 =====")
+    log_cb("目标条件 ID: " + ", ".join(sorted(target_ids)))
+
+    for section in ("replaced", "updated"):
+        section_data = cache.get(section) or {}
+
+        if not isinstance(section_data, dict):
+            continue
+
+        for cache_name in cache_names:
+            records = section_data.get(cache_name)
+
+            if records is None:
+                continue
+
+            if isinstance(records, (list, dict)):
+                count = len(records)
+            else:
+                count = 1
+
+            log_cb(
+                f"[{section}.{cache_name}] "
+                f"存在，记录数量: {count}"
+            )
+
+            matches = []
+
+            def walk(node, path):
+                if isinstance(node, dict):
+                    direct_hit = (
+                        any(str(key) in target_ids for key in node)
+                        or any(
+                            isinstance(value, (str, int))
+                            and str(value) in target_ids
+                            for value in node.values()
+                        )
+                    )
+
+                    if direct_hit:
+                        matches.append((path, node))
+
+                    for key, value in node.items():
+                        walk(value, f"{path}.{key}")
+
+                elif isinstance(node, list):
+                    for index, value in enumerate(node):
+                        walk(value, f"{path}[{index}]")
+
+            walk(records, cache_name)
+
+            if not matches:
+                log_cb("  未找到目标 ID 对应的直接记录")
+                continue
+
+            # 限制输出量，避免再次产生几百行日志。
+            log_cb(f"  命中记录: {len(matches)} 条")
+
+            for path, record in matches[:15]:
+                detail = json.dumps(
+                    record,
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                    default=str,
+                )
+
+                if len(detail) > 700:
+                    detail = detail[:700] + "...(截断)"
+
+                log_cb(f"  路径: {path}")
+                log_cb(f"  内容: {detail}")
+
+            if len(matches) > 15:
+                log_cb(
+                    f"  另有 {len(matches) - 15} 条记录未展开"
+                )
+
+    log_cb("===== 解锁条件诊断结束 =====")
+
+
+def _gacha_is_story_pool(gacha: dict[str, Any]) -> bool:
+    """识别剧情召唤池，不把普通圣晶石卡池纳入诊断。"""
+    if str(gacha.get("type") or "").lower() != "stone":
+        return False
+
+    name = str(gacha.get("name") or "").strip().lower()
+
+    keywords = (
+        "剧情召唤",
+        "剧情卡池",
+        "ストーリー召喚",
+        "story summon",
+        "story gacha",
+    )
+    return any(keyword in name for keyword in keywords)
+
+
+def _gacha_is_active(gacha: dict[str, Any], server_time: int) -> bool:
+    try:
+        opened_at = int(gacha.get("openedAt") or 0)
+        closed_at = int(gacha.get("closedAt") or 0)
+    except (TypeError, ValueError):
+        return False
+
+    if opened_at > 0 and server_time < opened_at:
+        return False
+
+    if closed_at > 0 and server_time > closed_at:
+        return False
+
+    return True
+
+
+def _format_free_draw_status(
+    record: dict[str, Any] | None,
+    server_time: int,
+    refresh_hour: int,
+    pool_type: str,
+) -> str:
+    if record is None:
+        return "TopLogin 未返回该卡池的账号状态记录"
+
+    try:
+        free_draw_at = int(record.get("freeDrawAt"))
+    except (TypeError, ValueError):
+        return "缺少有效 freeDrawAt，无法判断"
+
+    if free_draw_at <= 0:
+        return "freeDrawAt 为 0，尚无足够数据判断"
+
+    # 将刷新时刻作为每日周期边界。
+    server_day = (
+        datetime.fromtimestamp(
+            server_time - refresh_hour * 3600,
+            ZoneInfo("Asia/Shanghai"),
+        ).date()
+    )
+    draw_day = (
+        datetime.fromtimestamp(
+            free_draw_at - refresh_hour * 3600,
+            ZoneInfo("Asia/Shanghai"),
+        ).date()
+    )
+
+    if draw_day > server_day:
+        return f"时间异常：记录日期 {draw_day} 晚于当前周期 {server_day}"
+
+    if draw_day == server_day:
+        return f"本周期已使用（{draw_day}）"
+
+    if pool_type == "story":
+        return (
+            f"按每日 04:00 刷新规则推算：可能可用"
+            f"（上次使用 {draw_day}，需实测确认）"
+        )
+
+    return f"本日免费次数可用（上次使用 {draw_day}）"
+
+
+def diagnose_gacha_pools(
+    payload: dict[str, Any],
+    log_cb=print,
+) -> None:
+    """只诊断当前开放的友情点召唤池和剧情召唤池，不执行抽卡。"""
+    cache = payload.get("cache") or {}
+
+    try:
+        server_time = int(cache["serverTime"])
+    except (KeyError, TypeError, ValueError):
+        log_cb("卡池诊断跳过：TopLogin 缺少有效 serverTime")
+        return
+
+    tz = ZoneInfo("Asia/Shanghai")
+    server_dt = datetime.fromtimestamp(server_time, tz)
+
+    log_cb("===== 友情池及剧情池免费次数诊断 =====")
+    log_cb(f"服务器时间：{server_dt:%Y-%m-%d %H:%M:%S}")
+
+    atlas_records = _load_atlas_gacha_records(log_cb)
+    if atlas_records is None:
+        log_cb("===== 卡池诊断结束（缺少卡池主数据）=====")
+        return
+
+    user_records = _user_gacha_records(payload)
+
+    _diagnose_gacha_unlock_records(payload, log_cb)
+
+    targets = []
+    for gacha in atlas_records:
+        gacha_type = str(gacha.get("type") or "")
+        is_friend = gacha_type == "friendPoint"
+        is_story = _gacha_is_story_pool(gacha)
+
+        if not (is_friend or is_story):
+            continue
+
+        if not _gacha_is_active(gacha, server_time):
+            continue
+
+        targets.append((gacha, "friend" if is_friend else "story"))
+
+    targets.sort(
+        key=lambda item: (
+            0 if item[1] == "friend" else 1,
+            int(item[0].get("id") or 0),
+        )
+    )
+
+    friend_count = 0
+    story_count = 0
+
+    for gacha, pool_type in targets:
+        gacha_id = str(gacha.get("id"))
+        name = str(gacha.get("name") or "未命名卡池")
+        record = user_records.get(gacha_id)
+
+        if pool_type == "friend":
+            friend_count += 1
+            label = "友情点召唤"
+            refresh_hour = 0
+        else:
+            story_count += 1
+            label = "剧情召唤"
+            refresh_hour = 4
+
+        status = _format_free_draw_status(
+            record,
+            server_time,
+            refresh_hour,
+            pool_type,
+        )
+
+        log_cb(f"[{label}] {name}")
+        log_cb(f"  gachaId: {gacha_id}")
+        log_cb(f"  Atlas type: {gacha.get('type')}")
+        log_cb(f"  freeDrawFlag: {gacha.get('freeDrawFlag')}")
+
+
+        if record is None:
+            log_cb(f"  免费状态: {status}")
+        else:
+            log_cb(f"  num: {record.get('num')}")
+            log_cb(f"  tenNum: {record.get('tenNum')}")
+            log_cb(f"  freeDrawAt: {record.get('freeDrawAt')}")
+            log_cb(f"  status: {record.get('status')}")
+            log_cb(f"  免费状态: {status}")
+
+    log_cb(
+        f"识别结果：友情点召唤 {friend_count} 个，"
+        f"剧情召唤 {story_count} 个"
+    )
+
+    if friend_count == 0:
+        log_cb("提示：没有识别到当前开放的友情点召唤池")
+
+    if story_count == 0:
+        log_cb(
+            "提示：没有通过卡池名称识别到当前开放的剧情召唤池；"
+            "暂不把普通圣晶石卡池误判为剧情池"
+        )
+
+    log_cb("===== 卡池诊断结束 =====")
+
+def _friend_gacha_record(payload: dict[str, Any]) -> dict[str, Any] | None:
+    """从 TopLogin 缓存中读取常驻友情池 gachaId=1 的记录。"""
+    cache = payload.get("cache") or {}
+
+    for section in ("replaced", "updated"):
+        data = cache.get(section) or {}
+        records = data.get("userGacha") or []
+
+        if not isinstance(records, list):
+            continue
+
+        for record in records:
+            if (
+                isinstance(record, dict)
+                and str(record.get("gachaId")) == "1"
+            ):
+                return record
+
+    return None
+
+
+def _friend_gacha_free_status(
+    payload: dict[str, Any],
+) -> tuple[bool, str]:
+    """按游戏服务器日期判断常驻友情池当天是否尚有免费十连。"""
+    cache = payload.get("cache") or {}
+
+    try:
+        server_time = int(cache["serverTime"])
+    except (KeyError, TypeError, ValueError):
+        return False, "缺少有效服务器时间，安全跳过"
+
+    record = _friend_gacha_record(payload)
+    if record is None:
+        return False, "缺少常驻友情池状态记录，安全跳过"
+
+    try:
+        free_draw_at = int(record["freeDrawAt"])
+        if free_draw_at <= 0:
+            raise ValueError("freeDrawAt 无效")
+    except (KeyError, TypeError, ValueError):
+        return False, "freeDrawAt 无效，安全跳过"
+
+    tz = ZoneInfo("Asia/Shanghai")
+    server_date = datetime.fromtimestamp(server_time, tz).date()
+    draw_date = datetime.fromtimestamp(free_draw_at, tz).date()
+
+    if draw_date > server_date:
+        return False, (
+            f"freeDrawAt 日期 {draw_date} 晚于服务器日期 "
+            f"{server_date}，数据异常，安全跳过"
+        )
+
+    if draw_date == server_date:
+        return False, f"今天已使用免费十连（{draw_date}），跳过"
+
+    return True, (
+        f"免费十连可用：上次使用日期 {draw_date}，"
+        f"服务器日期 {server_date}"
+    )
 
 def _purchase_result(payload: dict[str, Any]) -> dict[str, Any]:
     """解析 shoppurchase 响应 (错误响应 nid 可能不是 purchase, 实测为 "0")。"""
@@ -441,7 +994,498 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
     response_detail(payload, "login")
     log_cb("TopLogin 完成")
 
-    # 5/5 可选: AP -> 青铜果实 合成 (树苗+40AP, usk 每次响应轮换)
+    # 初始化本轮会话 usk。礼物领取和苹果合成共用同一条会话链。
+    seed = _response_usk(payload)
+    if seed:
+        usk = _next_usk(seed)
+    else:
+        log_cb("提示: toplogin 响应未含 usk 种子, 暂时沿用登录阶段 usk")
+      
+                  
+    # 5/7 可选: 自动领取普通礼物
+    present_box = (
+        (payload.get("cache") or {})
+        .get("replaced", {})
+        .get("userPresentBox", [])
+    )
+
+    if not isinstance(present_box, list):
+        log_cb("礼物领取跳过: TopLogin 未返回有效礼物列表")
+        present_box = []
+
+    present_gifts = []
+    seen_present_ids = set()
+    skipped_present = 0
+
+    for gift in present_box:
+        if not isinstance(gift, dict):
+            continue
+
+        present_id = gift.get("presentId")
+        if present_id in (None, ""):
+            continue
+
+        try:
+            present_id = int(present_id)
+            gift_type = int(gift.get("giftType") or 0)
+            object_id = int(gift.get("objectId") or 0)
+            num = int(gift.get("num") or 0)
+        except (TypeError, ValueError):
+            continue
+
+        # 素材兑换券由玩家自行领取。
+        if gift_type == 2 and object_id == 10100:
+            skipped_present += 1
+            continue
+
+        if present_id in seen_present_ids:
+            continue
+
+        seen_present_ids.add(present_id)
+
+        present_gifts.append({
+            "present_id": present_id,
+            "object_id": object_id,
+            "num": num,
+        })
+
+    present_received = 0
+
+    if present_gifts:
+        log_cb(
+            f"礼物盒发现 {len(present_gifts)} 件可自动领取的礼物"
+            + (f"，跳过 {skipped_present} 件选择型礼物" if skipped_present else "")
+        )
+
+        for gift_info in present_gifts:
+            present_id = gift_info["present_id"]
+            client_local = time.monotonic() - app_start
+
+            receive_url = (
+                f"{host}/rongame_beta/rgfate/60_1001/ac.php"
+                f"?_userId={sguid}&_key=presentreceive"
+                f"&_clientLocalTime={client_local:.5f}"
+            )
+
+            receive_form = OrderedDict([
+                ("ac", "action"),
+                ("key", "presentreceive"),
+                ("deviceid", device_id),
+                ("os", os_name),
+                ("ptype", ptype),
+                ("usk", usk),
+                ("umk", ""),
+                ("rgsid", 1001),
+                ("rkchannel", rkchannel),
+                ("cPlat", cplat),
+                ("uPlat", uplat),
+                ("userId", sguid),
+                ("appVer", app_ver),
+                ("dateVer", date_ver),
+                ("lastAccessTime", int(time.time())),
+                ("developmentAuthCode", DEVELOPMENT_AUTH_CODE),
+                ("idempotencyKey", str(uuid.uuid4())),
+                ("userAgent", 1),
+                ("dataVer", data_ver),
+                ("presentIds", json.dumps([present_id], separators=(",", ":"))),
+                ("itemSelectIdx", 0),
+                ("itemSelectNum", 0),
+            ])
+
+            try:
+                receive_payload = parse_fgo_payload(
+                    post(receive_url, receive_form).text
+                )
+            except Exception as exc:
+                log_cb(f"礼物 {present_id} 请求失败: {exc}")
+                break
+
+
+            # 无论领取成功与否，都优先提取服务器返回的新会话种子。
+            next_seed = _response_usk(receive_payload)
+
+            try:
+                response_detail(receive_payload, "present_receive")
+            except FgoError as exc:
+                if next_seed:
+                    usk = _next_usk(next_seed)
+                else:
+                    usk = ""
+                log_cb(f"礼物 {present_id} 领取失败: {exc}")
+                break
+
+            # 必须检查 present_receive 自身的 success，
+            # 不能仅凭 resCode=00 就认定领取成功。
+            receive_response = next(
+                (
+                    item for item in receive_payload.get("response") or []
+                    if isinstance(item, dict)
+                    and item.get("nid") == "present_receive"
+                ),
+                None,
+            )
+
+            receive_success = (
+                receive_response.get("success")
+                if isinstance(receive_response, dict)
+                else None
+            )
+
+            if not isinstance(receive_success, dict):
+                if next_seed:
+                    usk = _next_usk(next_seed)
+                else:
+                    usk = ""
+                log_cb(
+                    f"礼物 {present_id} 领取结果未知: "
+                    "响应缺少有效的 success 对象，不计入成功"
+                )
+                break
+
+            # 已通过真实抓包确认：overflowType=1 对应仓库已满。
+            overflow_type = receive_success.get("overflowType")
+
+            if str(overflow_type) == "1":
+                if next_seed:
+                    usk = _next_usk(next_seed)
+                else:
+                    usk = ""
+
+                log_cb(
+                    f"礼物 {present_id} 领取失败: 仓库已满"
+                    "，请先整理对应仓库，停止本轮后续礼物领取"
+                )
+                break
+
+            # 其他非零溢出类型尚未确认含义，不能擅自记为成功。
+            if overflow_type not in (None, 0, "0", ""):
+                if next_seed:
+                    usk = _next_usk(next_seed)
+                else:
+                    usk = ""
+
+                log_cb(
+                    f"礼物 {present_id} 领取结果未知: "
+                    f"未识别的 overflowType={overflow_type!r}，"
+                    "不计入成功"
+                )
+                break
+
+            present_received += 1
+
+            item_name = get_item_name(
+                gift_info["object_id"],
+                log_cb=log_cb,
+            )
+            log_cb(f"礼物领取成功: {item_name} ×{gift_info['num']}")
+
+            if next_seed:
+                usk = _next_usk(next_seed)
+            else:
+                # 当前请求已返回正常领取响应，但没有新会话种子。
+                # 本次领取计入成功，停止后续请求。
+                usk = ""
+                log_cb("礼物领取响应未返回新 usk，停止后续请求")
+                break
+
+
+        log_cb(f"礼物领取结束: 成功 {present_received}/{len(present_gifts)} 件")
+
+    else:
+        if skipped_present:
+            log_cb(f"礼物领取跳过: 仅发现 {skipped_present} 件选择型礼物")
+        else:
+            log_cb("礼物盒为空，无需领取")
+
+
+    # 6/7 常驻友情池每日免费十连
+    free_available, free_reason = _friend_gacha_free_status(payload)
+    log_cb(f"友情池免费状态: {free_reason}")
+
+    if free_available:
+        if not usk:
+            raise FgoError(
+                "友情池免费次数可用，但当前会话缺少有效 usk，取消召唤"
+            )
+
+        log_cb("开始常驻友情池免费十连…")
+
+        client_local = time.monotonic() - app_start
+        gacha_url = (
+            f"{host}/rongame_beta/rgfate/60_1001/ac.php"
+            f"?_userId={sguid}&_key=gachadraw"
+            f"&_clientLocalTime={client_local:.5f}"
+        )
+
+        gacha_form = OrderedDict([
+            ("ac", "action"),
+            ("key", "gachadraw"),
+            ("deviceid", device_id),
+            ("os", os_name),
+            ("ptype", ptype),
+            ("usk", usk),
+            ("umk", ""),
+            ("rgsid", 1001),
+            ("rkchannel", rkchannel),
+            ("cPlat", cplat),
+            ("uPlat", uplat),
+            ("userId", sguid),
+            ("appVer", app_ver),
+            ("dateVer", date_ver),
+            ("lastAccessTime", int(time.time())),
+            ("developmentAuthCode", DEVELOPMENT_AUTH_CODE),
+            ("idempotencyKey", str(uuid.uuid4())),
+            ("userAgent", 1),
+            ("gachaId", 1),
+            ("num", 10),
+            ("ticketItemId", 0),
+            ("shopIdIndex", 1),
+            ("gachaSubId", 409),
+            ("dataVer", data_ver),
+        ])
+
+        # 召唤请求只发送一次。网络异常时不重试，避免重复消费。
+        try:
+            gacha_payload = parse_fgo_payload(
+                post(gacha_url, gacha_form).text
+            )
+        except Exception as exc:
+            usk = ""
+            raise FgoError(
+                f"免费友情十连请求异常，未自动重试: "
+                f"{type(exc).__name__}: {exc}"
+            ) from exc
+
+        try:
+            gacha_success = response_detail(
+                gacha_payload, "gacha_draw"
+            )
+        except FgoError as exc:
+            next_seed = _response_usk(gacha_payload)
+            usk = _next_usk(next_seed) if next_seed else ""
+            raise FgoError(
+                f"免费友情十连未获得成功响应: {exc}"
+            ) from exc
+
+        gacha_infos = gacha_success.get("gachaInfos")
+        if not isinstance(gacha_infos, list) or len(gacha_infos) != 10:
+            next_seed = _response_usk(gacha_payload)
+            usk = _next_usk(next_seed) if next_seed else ""
+            raise FgoError(
+                "免费友情十连响应未包含预期的 10 条 gachaInfos；"
+                "为避免重复召唤，不自动重试"
+            )
+
+        next_seed = _response_usk(gacha_payload)
+        if not next_seed:
+            usk = ""
+            raise FgoError(
+                "免费友情十连响应缺少新 usk；"
+                "召唤结果已返回，但停止后续会话请求"
+            )
+
+        usk = _next_usk(next_seed)
+        log_cb("免费友情十连成功: 常驻友情池 10 次")
+
+        gacha_result_text = _format_gacha_results(
+            gacha_infos,
+            log_cb=log_cb,
+        )
+        log_cb(f"免费友情十连获得：{gacha_result_text}")
+      
+    # 7/8 限时友情池及剧情池每日免费召唤
+    event_pools = get_due_pools(payload, log_cb)
+    # 只读取三个目标池子的 Atlas 请求相关元数据，不扫描其他卡池。
+    atlas_records = _load_atlas_gacha_records(log_cb)
+
+    if atlas_records:
+        atlas_by_id = {
+            str(item.get("id")): item
+            for item in atlas_records
+            if isinstance(item, dict)
+        }
+
+        for target_id in ("14", "15", "19"):
+            gacha = atlas_by_id.get(target_id)
+
+            if not gacha:
+                log_cb(f"[Atlas核对] gachaId={target_id} 未找到")
+                continue
+
+            subs = []
+            for sub in gacha.get("gachaSubs") or []:
+                if isinstance(sub, dict):
+                    subs.append({
+                        key: sub.get(key)
+                        for key in (
+                            "id",
+                            "name",
+                            "adjustId",
+                            "pickupId",
+                            "drawNum1",
+                            "drawNum2",
+                        )
+                        if key in sub
+                    })
+
+            if _atlas_gacha_debug_enabled():
+                log_cb(
+                    "[Atlas核对] " + json.dumps(
+                        {
+                            "gachaId": gacha.get("id"),
+                            "name": gacha.get("name"),
+                            "adjustId": gacha.get("adjustId"),
+                            "pickupId": gacha.get("pickupId"),
+                            "drawNum1": gacha.get("drawNum1"),
+                            "drawNum2": gacha.get("drawNum2"),
+                            "freeDrawFlag": gacha.get("freeDrawFlag"),
+                            "gachaSubs": subs,
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+
+    for pool in event_pools:
+        if not usk:
+            log_cb("活动免费召唤停止：当前会话缺少有效 usk")
+            break
+
+        gacha_id = int(pool["id"])
+        draw_num = int(pool["num"])
+        gacha_name = str(pool.get("name") or gacha_id)
+
+        client_local = time.monotonic() - app_start
+
+        event_gacha_url = (
+            f"{host}/rongame_beta/rgfate/60_1001/ac.php"
+            f"?_userId={sguid}&_key=gachadraw"
+            f"&_clientLocalTime={client_local:.5f}"
+        )
+
+        event_gacha_form = OrderedDict([
+            ("ac", "action"),
+            ("key", "gachadraw"),
+            ("deviceid", device_id),
+            ("os", os_name),
+            ("ptype", ptype),
+            ("usk", usk),
+            ("umk", ""),
+            ("rgsid", 1001),
+            ("rkchannel", rkchannel),
+            ("cPlat", cplat),
+            ("uPlat", uplat),
+            ("storyAdjustIds", json.dumps(
+                pool.get("story_adjust_ids") or [],
+                separators=(",", ":"),
+            )),
+            ("selectBonusList", pool.get("select_bonus_list") or ""),
+            ("userId", sguid),
+            ("appVer", app_ver),
+            ("dateVer", date_ver),
+            ("lastAccessTime", int(time.time())),
+            ("developmentAuthCode", DEVELOPMENT_AUTH_CODE),
+            ("idempotencyKey", str(uuid.uuid4())),
+            ("userAgent", 1),
+            ("gachaId", gacha_id),
+            ("num", draw_num),
+            ("ticketItemId", int(pool.get("ticket_item_id", 0))),
+            ("shopIdIndex", int(pool.get("shop_id_index", 1))),
+            ("gachaSubId", int(pool.get("gacha_sub_id", 1))),
+            ("dataVer", data_ver),
+        ])
+
+        log_cb(f"开始活动免费召唤：{gacha_name}")
+
+        # 每个池子只发送一次，网络异常绝不自动重试。
+        try:
+            log_cb(
+                "活动召唤请求参数: " + json.dumps(
+                    {
+                        key: event_gacha_form.get(key)
+                        for key in (
+                            "gachaId",
+                            "num",
+                            "ticketItemId",
+                            "shopIdIndex",
+                            "gachaSubId",
+                            "storyAdjustIds",
+                            "selectBonusList",
+                            "appVer",
+                            "dateVer",
+                            "dataVer",
+                            "rkchannel",
+                            "cPlat",
+                            "uPlat",
+                        )
+                    },
+                    ensure_ascii=False,
+                )
+            )
+            
+            event_payload = parse_fgo_payload(
+                post(event_gacha_url, event_gacha_form).text
+            )
+        except Exception as exc:
+            usk = ""
+            log_cb(
+                f"活动召唤请求异常：{gacha_name}；"
+                f"{type(exc).__name__}: {exc}"
+            )
+            log_cb("为避免重复召唤，停止后续活动召唤")
+            break
+
+        next_seed = _response_usk(event_payload)
+
+        try:
+            event_success = response_detail(
+                event_payload,
+                "gacha_draw",
+            )
+        except FgoError as exc:
+            log_cb(f"活动召唤失败：{gacha_name}；{exc}")
+
+            if next_seed:
+                usk = _next_usk(next_seed)
+                log_cb("服务器已返回新 usk，继续测试下一个活动池")
+                continue
+
+            usk = ""
+            log_cb("失败响应没有新 usk，无法安全继续")
+            log_cb("停止后续活动召唤")
+            break
+
+        event_infos = event_success.get("gachaInfos")
+
+        if not isinstance(event_infos, list) or len(event_infos) != draw_num:
+            usk = _next_usk(next_seed) if next_seed else ""
+            log_cb(
+                f"活动召唤响应异常：{gacha_name}；"
+                f"预期 {draw_num} 条结果，"
+                f"实际 {len(event_infos) if isinstance(event_infos, list) else 0} 条"
+            )
+            log_cb("停止后续活动召唤，不自动重试")
+            break
+
+        if not next_seed:
+            usk = ""
+            log_cb(
+                f"活动召唤已返回结果，但缺少新 usk：{gacha_name}"
+            )
+            log_cb("停止后续活动召唤")
+            break
+
+        usk = _next_usk(next_seed)
+
+        draw_type = "免费十连" if draw_num == 10 else "免费单抽"
+        log_cb(f"活动召唤成功：{gacha_name}，{draw_type}")
+
+        gacha_result_text = _format_gacha_results(
+            event_infos,
+            log_cb=log_cb,
+        )
+        log_cb(f"活动召唤获得：{gacha_result_text}")
+
+    # 8/8 可选: AP -> 青铜果实 合成
     apple: dict[str, Any] | None = None
     if apple_num > 0:
         apple = {"requested": apple_num, "converted": 0, "name": "", "errors": [],
@@ -472,17 +1516,14 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
                 ) * AP_RECOVER_SECONDS
             log_cb(f"苹果合成跳过: {reason}")
             return payload, apple
-
+        if not usk:
+            apple["errors"].append("当前会话缺少有效 usk，取消苹果合成")
+            log_cb("苹果合成取消: 无法确认当前会话 usk")
+            return payload, apple
         log_cb(
             f"开始合成苹果 (每 40AP 换 1 个, "
             f"启动阈值 {threshold}, 上限 {apple_num} 个)…"
         )
-
-        seed = _response_usk(payload)
-        if seed:
-            usk = _next_usk(seed)
-        else:
-            log_cb("提示: toplogin 响应未含 usk 种子, 尝试沿用当前 usk")
 
         est_ap = st["ap"]
 

@@ -14,9 +14,20 @@ on:
 jobs:
   checkin:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - uses: actions/checkout@v4
+
+      - name: Restore Atlas CN gacha database
+        uses: actions/cache@v4
+        with:
+          path: data/cn_gacha.json
+          key: atlas-cn-gacha-${{ github.run_id }}
+          restore-keys: |
+            atlas-cn-gacha-
+
 
       - uses: actions/setup-python@v5
         with:
@@ -34,6 +45,21 @@ jobs:
           FGO_AUTH_JSON: ${{ secrets.FGO_AUTH_JSON }}
           FGO_APPLE_NUM: ${{ vars.FGO_APPLE_NUM || '999' }}
           FGO_APPLE_AP_MIN: ${{ vars.FGO_APPLE_AP_MIN || '40' }}
+
+      - name: Save updated Atlas item database
+        if: always()
+        run: |
+          if git diff --quiet -- data/cn_items.json; then
+            echo "物品数据库没有变化，无需提交"
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add data/cn_items.json
+          git commit -m "Update Atlas CN item database"
+          git push
 
       - name: Sync refreshed token back to repo secret
         if: always()
@@ -129,6 +155,7 @@ jobs:
               print("Discord 通知发送成功，HTTP", response.status)
           PY
           
+      
       - name: Send Qmsg notification
         if: ${{ always() && (failure() || github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && github.event.schedule == '5 17 * * *')) }}
         env:
@@ -170,12 +197,22 @@ jobs:
           else:
               trigger = event or "未知"
 
+          report_path = pathlib.Path("notification_report.txt")
           log_path = pathlib.Path("checkin.log")
-          if log_path.exists():
-              log = log_path.read_text(encoding="utf-8", errors="replace")
+
+          if report_path.exists():
+              log = report_path.read_text(
+                  encoding="utf-8",
+                  errors="replace",
+              )
+          elif log_path.exists():
+              log = log_path.read_text(
+                  encoding="utf-8",
+                  errors="replace",
+              )
               log = log[-1000:]
           else:
-              log = "没有找到签到日志文件。"
+              log = "没有找到签到报告或日志文件。"
 
           now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
@@ -185,7 +222,7 @@ jobs:
               f"触发方式：{trigger}\n"
               f"运行编号：#{run_number}\n"
               f"通知时间：{now}\n\n"
-              f"签到日志摘要：\n{log}"
+              f"任务执行报告：\n{log}"
           )
 
           msg = msg[:1800]
@@ -199,6 +236,7 @@ jobs:
               headers={"Content-Type": "application/x-www-form-urlencoded"},
               method="POST"
           )
+
           with urllib.request.urlopen(req, timeout=20) as response:
               print("Qmsg 通知发送成功，HTTP", response.status)
           PY
