@@ -25,7 +25,7 @@ from urllib.parse import unquote
 
 import requests
 
-from item_database import get_item_name
+from item_database import get_item_name, get_gacha_object_name
 from free_gacha.manager import get_due_pools
 
 # ---- B站 TV 端 OAuth(扫码登录用) ----
