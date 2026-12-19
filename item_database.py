@@ -235,3 +235,43 @@ def get_item_name(item_id: int, log_cb=None) -> str:
             log_cb(f"物品名称查询失败: ID={item_id}, {exc}")
 
         return f"未知物品 (ID: {item_id})"
+
+ATLAS_SVT_URL = "https://api.atlasacademy.io/nice/CN/servant/{}"
+
+
+def get_gacha_object_name(object_id: int, log_cb=None) -> str:
+    """查询本次召唤获得的 SVT 或普通物品名称。"""
+
+    object_id = int(object_id)
+    key = str(object_id)
+
+    database = _load_database()
+    gacha_objects = database.setdefault("gacha_objects", {})
+
+    cached_name = gacha_objects.get(key)
+    if isinstance(cached_name, str) and cached_name:
+        return cached_name
+
+    # SVT 接口覆盖从者、概念礼装等；
+    # 普通道具再回退到 Atlas Item 接口。
+    for url in (
+        ATLAS_SVT_URL.format(object_id),
+        ATLAS_ITEM_URL.format(object_id),
+    ):
+        try:
+            response = requests.get(url, timeout=TIMEOUT)
+            response.raise_for_status()
+            name = _extract_name(response.json())
+
+            if name:
+                gacha_objects[key] = name
+                _save_database(database)
+                return name
+
+        except (requests.RequestException, ValueError):
+            continue
+
+    if log_cb:
+        log_cb(f"召唤物品名称查询失败: ID={object_id}")
+
+    return f"未知物品（ID: {object_id}）"
