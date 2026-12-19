@@ -13,6 +13,11 @@ import sys
 import time
 
 import fgo_cn
+from item_database import (
+    RESOURCE_NAME_ALIASES,
+    get_cached_item_names,
+    get_resource_inventory,
+)
 from notification.report import write_report
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -57,47 +62,226 @@ def save_auth(auth: dict, from_env: bool) -> None:
             json.dump(auth, f, ensure_ascii=False, indent=2)
 
 
+def _format_resource_inventory_lines(
+    user_items: list[dict],
+    item_names: dict[str, str],
+    *,
+    complete_snapshot: bool | None = True,
+) -> list[str]:
+    """格式化库存摘要并标明快照完整性和未命中缓存的物品。
+
+    >>> lines = _format_resource_inventory_lines(
+    ...     [{"itemId": "SIM-TICKET", "num": 5},
+    ...      {"itemId": "SIM-EVENT", "num": 9}],
+    ...     {"SIM-TICKET": "呼符", "SIM-EVENT": "呼符活动兑换券"},
+    ...     complete_snapshot=False,
+    ... )
+    >>> lines[2], lines[-1]
+    ('  呼符：5', '  当前只有 updated 增量；未出现的资源库存状态未知')
+    >>> lines = _format_resource_inventory_lines(
+    ...     [{"itemId": "SIM-TICKET", "num": 5}],
+    ...     {},
+    ... )
+    >>> lines[2], lines[-1]
+    ('  呼符：本次完整快照未出现', '  本地名称缓存未命中 1 条 userItem 记录；未纳入资源统计')
+    >>> _format_resource_inventory_lines([], {}, complete_snapshot=None)
+    ['', '资源库存：TopLogin 未返回 userItem 快照；库存状态未知']
+    """
+    inventory = get_resource_inventory(user_items, item_names)
+    lines = ["", "资源库存："]
+
+    if complete_snapshot is None:
+        lines[-1] += "TopLogin 未返回 userItem 快照；库存状态未知"
+        return lines
+
+    uncached_ids = {
+        str(item["itemId"])
+        for item in user_items
+        if (
+            isinstance(item, dict)
+            and item.get("itemId") is not None
+            and str(item["itemId"]) not in item_names
+        )
+    }
+    inventory_by_name = dict(inventory)
+    if complete_snapshot:
+        for resource_name, _aliases in RESOURCE_NAME_ALIASES:
+            if resource_name in inventory_by_name:
+                lines.append(
+                    f"  {resource_name}：{inventory_by_name[resource_name]}"
+                )
+            else:
+                lines.append(
+                    f"  {resource_name}：本次完整快照未出现"
+                )
+    else:
+        lines.extend(
+            f"  {resource_name}：{quantity}"
+            for resource_name, quantity in inventory
+        )
+        lines.append(
+            "  当前只有 updated 增量；未出现的资源库存状态未知"
+        )
+
+    if uncached_ids:
+        lines.append(
+            f"  本地名称缓存未命中 {len(uncached_ids)} 条 userItem 记录；"
+            "未纳入资源统计"
+        )
+
+    return lines
+
+
 def summarize(payload: dict) -> str:
-    """从 toplogin 响应中提取账号信息与签到奖励。"""
+    """从 TopLogin 数据提取御主资料、登录信息和资源库存。"""
     lines = []
     cache = payload.get("cache") or {}
     replaced = cache.get("replaced") or {}
     updated = cache.get("updated") or {}
+    if not isinstance(replaced, dict):
+        replaced = {}
+    if not isinstance(updated, dict):
+        updated = {}
 
-    user_game = (replaced.get("userGame") or [{}])[0]
+    def first_record(section, key):
+        records = section.get(key) or []
+        if isinstance(records, list) and records:
+            return records[0] if isinstance(records[0], dict) else {}
+        return {}
+
+    def merged_record(key):
+        return {
+            **first_record(replaced, key),
+            **first_record(updated, key),
+        }
+
+    user_game = merged_record("userGame")
+    user_login = merged_record("userLogin")
+
     if user_game:
-        ticket = 0
-        for item in replaced.get("userItem") or []:
-            if item.get("itemId") == 4001:
-                ticket = item.get("num", 0)
-                break
-        lines.append(f"御主: {user_game.get('name', '?')}  Lv.{user_game.get('lv', '?')}")
-        lines.append(f"圣晶石: {user_game.get('stone', '?')}   呼符: {ticket}")
+        name = user_game.get("name", "?")
+        level = user_game.get("lv", "?")
+        friend_code = user_game.get("friendCode", "?")
 
-    user_login = (updated.get("userLogin") or [{}])[0]
+        lines.append(f"御主：{name} Lv.{level}")
+        lines.append(f"好友 ID：{friend_code}")
+
+        lines.append(
+            f"圣晶石：{user_game.get('stone', '?')} "
+            f"（免费 {user_game.get('freeStone', '?')} / "
+            f"付费 {user_game.get('chargeStone', '?')}）"
+        )
+
+        lines.append(f"QP：{user_game.get('qp', '?')}")
+        lines.append(
+            f"魔力棱镜：{user_game.get('mana', '?')} / "
+            f"稀有魔力棱镜：{user_game.get('rarePri', '?')}"
+        )
+
+        try:
+            # ap_state reads cache.replaced, so pass it the merged userGame snapshot.
+            ap_cache = dict(cache)
+            ap_replaced = dict(replaced)
+            ap_replaced["userGame"] = [user_game]
+            ap_cache["replaced"] = ap_replaced
+            ap_payload = {**payload, "cache": ap_cache}
+            ap = fgo_cn.ap_state(ap_payload)
+            lines.append(f"当前 AP：{ap['ap']}/{ap['act_max']}")
+        except Exception:
+            lines.append("当前 AP：暂时无法解析")
+
     if user_login:
-        lines.append(f"连续登录: {user_login.get('seqLoginCount', '?')}天 / "
-                     f"累计: {user_login.get('totalLoginCount', '?')}天")
+        lines.append(
+            f"连续登录：{user_login.get('seqLoginCount', '?')} 天 / "
+            f"累计登录：{user_login.get('totalLoginCount', '?')} 天"
+        )
+
+    replaced_items = replaced.get("userItem")
+    updated_items = updated.get("userItem")
+    has_full_item_snapshot = isinstance(replaced_items, list)
+    has_updated_item_records = isinstance(updated_items, list)
+
+    # 合并完整快照与增量更新，同一 itemId 仅保留一条，updated 字段优先。
+    user_items_by_id = {}
+    for section in (replaced, updated):
+        records = section.get("userItem") or []
+        if not isinstance(records, list):
+            continue
+
+        for item in records:
+            if not isinstance(item, dict) or item.get("itemId") is None:
+                continue
+
+            item_id = str(item["itemId"])
+            user_items_by_id[item_id] = {
+                **user_items_by_id.get(item_id, {}),
+                **item,
+            }
+
+    user_items = list(user_items_by_id.values())
+    if has_full_item_snapshot or has_updated_item_records:
+        item_ids = [
+            str(item["itemId"])
+            for item in user_items
+            if item.get("itemId") is not None
+        ]
+        item_names = get_cached_item_names(item_ids)
+        lines.extend(
+            _format_resource_inventory_lines(
+                user_items,
+                item_names,
+                complete_snapshot=has_full_item_snapshot,
+            )
+        )
+    else:
+        lines.extend(
+            _format_resource_inventory_lines(
+                [],
+                {},
+                complete_snapshot=None,
+            )
+        )
 
     for resp in payload.get("response") or []:
+        if not isinstance(resp, dict):
+            continue
+
         success = resp.get("success") or {}
-        bonus = success.get("seqLoginBonus")
-        if bonus:
-            b0 = bonus[0]
-            lines.append(f"签到奖励: {b0.get('message', '')}")
-            for it in b0.get("items") or []:
-                lines.append(f"  - {it.get('name')} x{it.get('num')}")
-        campaign = success.get("campaignbonus")
-        if campaign:
-            c0 = campaign[0]
-            lines.append(f"活动奖励: {c0.get('name', '')}")
-            for it in c0.get("items") or []:
-                lines.append(f"  - {it.get('name')} x{it.get('num')}")
+
+        for key, title in (
+            ("seqLoginBonus", "签到奖励"),
+            ("campaignbonus", "活动奖励"),
+        ):
+            bonus = success.get(key)
+            if not bonus:
+                continue
+
+            for entry in bonus:
+                if not isinstance(entry, dict):
+                    continue
+
+                message = entry.get("message") or entry.get("name") or ""
+                if message:
+                    lines.append(f"{title}：{message}")
+
+                for item in entry.get("items") or []:
+                    if isinstance(item, dict):
+                        lines.append(
+                            f"  - {item.get('name', '未知物品')} "
+                            f"×{item.get('num', 0)}"
+                        )
 
     server_time = cache.get("serverTime")
     if server_time:
-        lines.append(f"服务器时间: {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(int(server_time)))}")
-    return "\n".join(lines) if lines else "(未解析到账号信息, 但 toplogin 已成功)"
+        lines.append(
+            "服务器时间：" +
+            time.strftime(
+                "%Y-%m-%d %H:%M:%S",
+                time.localtime(int(server_time))
+            )
+        )
+
+    return "\n".join(lines) if lines else "未解析到账号信息"
 
 
 def main() -> int:
