@@ -383,10 +383,10 @@ jobs:
           import json
           import re
           import socket
+          import ssl
           import time
-          from urllib.error import HTTPError, URLError
-          from urllib.parse import urlencode
-          from urllib.request import Request, urlopen
+          from http.client import HTTPSConnection
+          from urllib.parse import urlencode, urlsplit
 
           HOST = "fgo.wiki"
           API = f"https://{HOST}/api.php"
@@ -401,6 +401,7 @@ jobs:
           )
           last_request_at = 0.0
 
+          dns_started = time.monotonic()
           try:
               addresses = sorted({
                   result[4][0]
@@ -409,8 +410,16 @@ jobs:
                   )
               })
           except socket.gaierror as exc:
-              print(f"MOONCELL_DNS_ERROR={exc}")
+              print("DNS_STATUS=FAILED")
+              print(
+                  f"DNS_LOOKUP_MS={(time.monotonic() - dns_started) * 1000:.1f}"
+              )
+              print(f"NETWORK_FAILURE[preflight]=DNS: {exc}")
               raise SystemExit("Cannot reach Mooncell API: DNS resolution failed")
+          print("DNS_STATUS=OK")
+          print(
+              f"DNS_LOOKUP_MS={(time.monotonic() - dns_started) * 1000:.1f}"
+          )
           print(f"MOONCELL_DNS_ADDRESSES={addresses}")
 
           def api_get(label, params):
@@ -427,32 +436,97 @@ jobs:
               }
               url = API + "?" + urlencode(query)
               print(f"REQUEST[{label}]=GET {url}")
-              request = Request(
-                  url,
-                  headers={
-                      "Accept": "application/json",
-                      "User-Agent": USER_AGENT,
-                  },
+              parsed_url = urlsplit(url)
+              connection = HTTPSConnection(
+                  parsed_url.hostname,
+                  parsed_url.port or 443,
+                  timeout=30,
+                  context=ssl.create_default_context(),
               )
               last_request_at = time.monotonic()
+              total_started = time.monotonic()
+              connect_started = time.monotonic()
 
               try:
-                  with urlopen(request, timeout=30) as response:
-                      status = response.status
-                      headers = response.headers
-                      body = response.read()
-              except HTTPError as exc:
-                  status = exc.code
-                  headers = exc.headers
-                  body = exc.read()
-              except URLError as exc:
-                  print(f"NETWORK_ERROR[{label}]={exc.reason}")
+                  connection.connect()
+              except socket.gaierror as exc:
+                  print(f"NETWORK_FAILURE[{label}]=DNS: {exc}")
+                  print(
+                      f"CONNECT_TLS_MS[{label}]="
+                      f"{(time.monotonic() - connect_started) * 1000:.1f}"
+                  )
+                  connection.close()
                   return None, None
               except TimeoutError as exc:
-                  print(f"TIMEOUT[{label}]={exc}")
+                  print(f"NETWORK_FAILURE[{label}]=CONNECT_TIMEOUT: {exc}")
+                  print(
+                      f"CONNECT_TLS_MS[{label}]="
+                      f"{(time.monotonic() - connect_started) * 1000:.1f}"
+                  )
+                  connection.close()
+                  return None, None
+              except ssl.SSLError as exc:
+                  print(f"NETWORK_FAILURE[{label}]=TLS_ERROR: {exc}")
+                  print(
+                      f"CONNECT_TLS_MS[{label}]="
+                      f"{(time.monotonic() - connect_started) * 1000:.1f}"
+                  )
+                  connection.close()
+                  return None, None
+              except OSError as exc:
+                  print(f"NETWORK_FAILURE[{label}]=CONNECT_ERROR: {exc}")
+                  print(
+                      f"CONNECT_TLS_MS[{label}]="
+                      f"{(time.monotonic() - connect_started) * 1000:.1f}"
+                  )
+                  connection.close()
                   return None, None
 
+              connect_elapsed = time.monotonic() - connect_started
+              print(f"CONNECT_TLS_MS[{label}]={connect_elapsed * 1000:.1f}")
+              request_started = time.monotonic()
+              request_target = parsed_url.path or "/"
+              if parsed_url.query:
+                  request_target += "?" + parsed_url.query
+              try:
+                  connection.request(
+                      "GET",
+                      request_target,
+                      headers={
+                          "Accept": "application/json",
+                          "User-Agent": USER_AGENT,
+                      },
+                  )
+                  response = connection.getresponse()
+                  status = response.status
+                  headers = response.headers
+                  body = response.read()
+              except TimeoutError as exc:
+                  print(f"NETWORK_FAILURE[{label}]=REQUEST_TIMEOUT: {exc}")
+                  print(
+                      f"REQUEST_RESPONSE_MS[{label}]="
+                      f"{(time.monotonic() - request_started) * 1000:.1f}"
+                  )
+                  connection.close()
+                  return None, None
+              except OSError as exc:
+                  print(f"NETWORK_FAILURE[{label}]=REQUEST_ERROR: {exc}")
+                  print(
+                      f"REQUEST_RESPONSE_MS[{label}]="
+                      f"{(time.monotonic() - request_started) * 1000:.1f}"
+                  )
+                  connection.close()
+                  return None, None
+              finally:
+                  connection.close()
+
+              request_elapsed = time.monotonic() - request_started
+              total_elapsed = time.monotonic() - total_started
               print(f"HTTP_STATUS[{label}]={status}")
+              if status >= 400:
+                  print(f"HTTP_ERROR[{label}]=status {status}")
+              print(f"REQUEST_RESPONSE_MS[{label}]={request_elapsed * 1000:.1f}")
+              print(f"TOTAL_ELAPSED_MS[{label}]={total_elapsed * 1000:.1f}")
               print(f"CONTENT_TYPE[{label}]={headers.get('Content-Type', '')}")
               print(
                   f"RESPONSE_HEADERS[{label}]="
@@ -466,12 +540,14 @@ jobs:
               try:
                   data = json.loads(body.decode("utf-8"))
               except (UnicodeDecodeError, json.JSONDecodeError):
+                  print(f"API_RESPONSE[{label}]=NON_JSON")
                   print(
                       f"BODY_PREFIX[{label}]="
                       + body[:1200].decode("utf-8", errors="replace")
                   )
                   return None, status
 
+              print(f"API_RESPONSE[{label}]=JSON")
               if isinstance(data, dict):
                   if data.get("error"):
                       print(
