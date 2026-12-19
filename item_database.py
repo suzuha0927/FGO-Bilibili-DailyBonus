@@ -41,21 +41,46 @@ _RESOURCE_NAME_TO_LABEL = {
     for alias in aliases
 }
 
+# Verified CN mappings are authoritative over restored Actions cache contents.
+VERIFIED_ITEM_NAMES: dict[str, str] = {
+    "4": "友情点",
+    "11": "圣晶片",
+    "16": "圣晶片",
+    "46": "纯净棱镜",
+    "100": "黄金果实",
+    "101": "白银果实",
+    "103": "青铜树苗",
+    "104": "青铜果实",
+    "7999": "圣杯",
+    "4001": "呼符",
+}
+
+RESOURCE_ITEM_ID_TO_LABEL = {
+    item_id: _RESOURCE_NAME_TO_LABEL[name]
+    for item_id, name in VERIFIED_ITEM_NAMES.items()
+    if name in _RESOURCE_NAME_TO_LABEL
+}
+
 
 def _load_database() -> dict[str, Any]:
     if not DATABASE_FILE.exists():
-        return {"items": {}}
+        return {"items": dict(VERIFIED_ITEM_NAMES)}
 
     try:
         with DATABASE_FILE.open("r", encoding="utf-8") as f:
             data = json.load(f)
-
-        if isinstance(data, dict) and isinstance(data.get("items"), dict):
-            return data
     except (OSError, json.JSONDecodeError):
-        pass
+        return {"items": dict(VERIFIED_ITEM_NAMES)}
 
-    return {"items": {}}
+    if isinstance(data, dict) and isinstance(data.get("items"), dict):
+        items = data["items"]
+        merged_items = {**items, **VERIFIED_ITEM_NAMES}
+        if merged_items != items:
+            data["items"] = merged_items
+            _save_database(data)
+        return data
+
+    return {"items": dict(VERIFIED_ITEM_NAMES)}
 
 
 def _save_database(data: dict[str, Any]) -> None:

@@ -2,6 +2,8 @@
 """离线验证 Atlas CN 缓存和资源库存识别。"""
 
 import json
+import os
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -43,13 +45,13 @@ class ItemInventoryTests(unittest.TestCase):
             self.database = json.load(file)
         self.items = self.database["items"]
 
-    def summarize_offline(self, payload):
+    def summarize_offline(self, payload, diagnostic_cb=None):
         with patch.object(
             item_database.requests,
             "get",
             side_effect=AssertionError("TopLogin summary tests must stay offline"),
         ):
-            return checkin.summarize(payload)
+            return checkin.summarize(payload, diagnostic_cb=diagnostic_cb)
 
     def test_existing_cache_entries_are_preserved_and_ids_are_strings(self):
         self.assertTrue(all(isinstance(item_id, str) for item_id in self.items))
@@ -59,6 +61,38 @@ class ItemInventoryTests(unittest.TestCase):
         for item_id, name in VERIFIED_ITEMS.items():
             with self.subTest(item_id=item_id):
                 self.assertEqual(self.items[item_id], name)
+
+    def test_atlas_gacha_details_require_explicit_debug_flag(self):
+        with patch.dict(os.environ, {"FGO_DEBUG_ATLAS_GACHA": "0"}):
+            self.assertFalse(checkin.fgo_cn._atlas_gacha_debug_enabled())
+        with patch.dict(os.environ, {"FGO_DEBUG_ATLAS_GACHA": "1"}):
+            self.assertTrue(checkin.fgo_cn._atlas_gacha_debug_enabled())
+
+    def test_restored_stale_cache_is_merged_with_authoritative_mappings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cache_path = Path(directory) / "cn_items.json"
+            cache_path.write_text(
+                json.dumps({
+                    "source": "old cache",
+                    "items": {
+                        "104": "错误名称",
+                        "999999": "保留的缓存条目",
+                    },
+                }),
+                encoding="utf-8",
+            )
+
+            with (
+                patch.object(item_database, "DATABASE_FILE", cache_path),
+                patch.object(item_database, "DATA_DIR", Path(directory)),
+            ):
+                loaded = item_database._load_database()
+
+            self.assertEqual(loaded["items"]["104"], "青铜果实")
+            self.assertEqual(loaded["items"]["999999"], "保留的缓存条目")
+            self.assertEqual(loaded["source"], "old cache")
+            saved = json.loads(cache_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["items"]["46"], "纯净棱镜")
 
     def test_verified_ids_load_from_cache_without_network(self):
         requested_ids = [4, "11", 16, 46, 100, "101", 102, 103, 104, 7999, 4001]
@@ -185,7 +219,8 @@ class ItemInventoryTests(unittest.TestCase):
         self.assertIn("  蓝苹果：8", summary)
         self.assertIn("  圣晶片：16", summary)
         self.assertIn("  金苹果：0", summary)
-        self.assertIn("  银苹果：本次完整快照未出现", summary)
+        self.assertIn("  银苹果：完整快照已证实但未出现", summary)
+        self.assertIn("  友情点：未知", summary)
 
     def test_different_fragment_ids_aggregate_only_as_simulated_inventory(self):
         # Unit fixture covers the current name-based sum; it is not evidence that
@@ -204,7 +239,7 @@ class ItemInventoryTests(unittest.TestCase):
         summary = self.summarize_offline(payload)
         self.assertIn("  圣晶片：7", summary)
 
-    def test_uncached_item_name_is_reported_separately(self):
+    def test_uncached_ids_are_diagnostic_only_and_snapshot_absence_stays_unknown(self):
         payload = {
             "cache": {
                 "replaced": {
@@ -213,12 +248,129 @@ class ItemInventoryTests(unittest.TestCase):
             }
         }
 
-        summary = self.summarize_offline(payload)
-        self.assertIn(
-            "本地名称缓存未命中 1 条 userItem 记录；未纳入资源统计",
-            summary,
+        diagnostics = []
+        summary = self.summarize_offline(payload, diagnostic_cb=diagnostics.append)
+        self.assertEqual(
+            diagnostics,
+            ["1 个不同 itemId 未命中本地名称缓存: 999999"],
         )
-        self.assertIn("金苹果：本次完整快照未出现", summary)
+        self.assertNotIn("999999", summary)
+        self.assertNotIn("未命中本地名称缓存", summary)
+        self.assertIn("金苹果：完整快照已证实但未出现", summary)
+
+    def test_resource_id_without_a_cached_name_is_reported_as_unrecognized(self):
+        lines = checkin._format_resource_inventory_lines(
+            [{"itemId": 11, "num": 3}],
+            {},
+            complete_snapshot=None,
+        )
+        self.assertIn("  圣晶片：目标 ID 出现但名称无法识别", lines)
+
+    def test_replaced_list_alone_does_not_confirm_snapshot_completeness(self):
+        summary = self.summarize_offline({
+            "cache": {
+                "replaced": {
+                    "userItem": [],
+                },
+            }
+        })
+        self.assertIn("呼符：完整快照已证实但未出现", summary)
+        self.assertIn("友情点：未知", summary)
+
+    def test_replaced_complete_snapshot_reports_absent_target_resource(self):
+        summary = self.summarize_offline({
+            "cache": {
+                "replaced": {
+                    "userItem": [{"itemId": 16, "num": 9}],
+                    "tblUserGame": [{"friendPoint": 6300}],
+                },
+            }
+        })
+        self.assertIn("圣晶片：9", summary)
+        self.assertIn("  呼符：完整快照已证实但未出现", summary)
+        self.assertIn("  金苹果：完整快照已证实但未出现", summary)
+        self.assertIn("  友情点：6300", summary)
+
+    def test_friend_point_from_replaced_tbl_user_game(self):
+        summary = self.summarize_offline({
+            "cache": {
+                "replaced": {
+                    "userItem": [],
+                    "tblUserGame": [{"userId": "1001", "friendPoint": 6300}],
+                },
+            }
+        })
+        self.assertIn("  友情点：6300", summary)
+
+    def test_week_friend_point_is_not_balance(self):
+        summary = self.summarize_offline({
+            "cache": {
+                "replaced": {
+                    "userItem": [],
+                    "tblUserGame": [{
+                        "userId": "1001",
+                        "weekFriendPoint": 9999,
+                    }],
+                },
+            }
+        })
+        self.assertIn("  友情点：未知", summary)
+        self.assertNotIn("9999", summary)
+
+    def test_updated_tbl_user_game_overrides_replaced_balance(self):
+        summary = self.summarize_offline({
+            "cache": {
+                "replaced": {
+                    "tblUserGame": [{"userId": "1001", "friendPoint": 6300}],
+                },
+                "updated": {
+                    "tblUserGame": [{"userId": "1001", "friendPoint": 6400}],
+                },
+            }
+        })
+        self.assertIn("  友情点：6400", summary)
+        self.assertNotIn("12700", summary)
+
+    def test_friend_point_explicit_zero_is_not_treated_as_missing(self):
+        summary = self.summarize_offline({
+            "cache": {
+                "replaced": {
+                    "tblUserGame": [{"userId": "1001", "friendPoint": 0}],
+                },
+            }
+        })
+        self.assertIn("  友情点：0", summary)
+
+    def test_friend_point_missing_is_unknown(self):
+        summary = self.summarize_offline({
+            "cache": {
+                "replaced": {
+                    "tblUserGame": [{"userId": "1001"}],
+                },
+            }
+        })
+        self.assertIn("  友情点：未知", summary)
+
+    def test_friend_point_uses_tbl_user_game_not_item_id_four(self):
+        summary = self.summarize_offline({
+            "cache": {
+                "replaced": {
+                    "userItem": [{"itemId": 104, "num": 3}],
+                    "tblUserGame": [{"userId": "1001", "friendPoint": 6300}],
+                },
+            }
+        })
+        self.assertIn("  友情点：6300", summary)
+
+        item_only = self.summarize_offline({
+            "cache": {
+                "replaced": {
+                    "userItem": [{"itemId": 4, "num": 999}],
+                },
+            }
+        })
+        self.assertIn("  友情点：未知", item_only)
+        self.assertNotIn("999", item_only)
 
     def test_incremental_only_or_missing_snapshot_does_not_claim_absence(self):
         incremental = self.summarize_offline({
@@ -230,13 +382,14 @@ class ItemInventoryTests(unittest.TestCase):
         })
         self.assertIn("蓝苹果：3", incremental)
         self.assertIn("当前只有 updated 增量；未出现的资源库存状态未知", incremental)
-        self.assertNotIn("蓝苹果树苗：", incremental)
+        self.assertIn("蓝苹果树苗：快照完整性未知", incremental)
 
         missing = self.summarize_offline({"cache": {"replaced": {}, "updated": {}}})
         self.assertIn(
-            "TopLogin 未返回 userItem 快照；库存状态未知",
+            "呼符：快照完整性未知",
             missing,
         )
+        self.assertIn("TopLogin 未返回 userItem 快照", missing)
 
     def test_present_box_items_are_not_counted_as_user_inventory(self):
         payload = {

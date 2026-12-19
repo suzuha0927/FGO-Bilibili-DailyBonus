@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import re
 import time
 import uuid
@@ -300,6 +301,10 @@ GACHA_DATABASE_FILE = (
     Path(__file__).resolve().parent / "data" / "cn_gacha.json"
 )
 GACHA_DATABASE_TTL = 12 * 60 * 60
+
+
+def _atlas_gacha_debug_enabled() -> bool:
+    return os.environ.get("FGO_DEBUG_ATLAS_GACHA", "").strip() == "1"
 
 
 def _load_atlas_gacha_records(log_cb=print) -> list[dict[str, Any]] | None:
@@ -1216,21 +1221,22 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
                         if key in sub
                     })
 
-            log_cb(
-                "[Atlas核对] " + json.dumps(
-                    {
-                        "gachaId": gacha.get("id"),
-                        "name": gacha.get("name"),
-                        "adjustId": gacha.get("adjustId"),
-                        "pickupId": gacha.get("pickupId"),
-                        "drawNum1": gacha.get("drawNum1"),
-                        "drawNum2": gacha.get("drawNum2"),
-                        "freeDrawFlag": gacha.get("freeDrawFlag"),
-                        "gachaSubs": subs,
-                    },
-                    ensure_ascii=False,
+            if _atlas_gacha_debug_enabled():
+                log_cb(
+                    "[Atlas核对] " + json.dumps(
+                        {
+                            "gachaId": gacha.get("id"),
+                            "name": gacha.get("name"),
+                            "adjustId": gacha.get("adjustId"),
+                            "pickupId": gacha.get("pickupId"),
+                            "drawNum1": gacha.get("drawNum1"),
+                            "drawNum2": gacha.get("drawNum2"),
+                            "freeDrawFlag": gacha.get("freeDrawFlag"),
+                            "gachaSubs": subs,
+                        },
+                        ensure_ascii=False,
+                    )
                 )
-            )
 
     for pool in event_pools:
         if not usk:
