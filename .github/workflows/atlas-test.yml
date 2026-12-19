@@ -267,5 +267,71 @@ jobs:
           emit_full("白方块候选（不预设等同）", white_cube_candidates)
           print("WHITE_CUBE_EXCLUDED_ID=18（稀有魔力棱镜，不作为白方块确认项）")
 
+          pure_pri_url = f"https://{host}/nice/CN/item/search?type=purePri"
+          pure_pri_request = Request(
+              pure_pri_url,
+              headers={
+                  "Accept": "application/json",
+                  "User-Agent": "FGO-Bilibili-DailyBonus read-only resource audit",
+              },
+          )
+          with urlopen(pure_pri_request, timeout=30) as response:
+              pure_pri_rows = json.load(response)
+          if not isinstance(pure_pri_rows, list):
+              raise SystemExit(
+                  "Unexpected purePri response shape: "
+                  f"{type(pure_pri_rows).__name__}"
+              )
+          if any(not isinstance(row, dict) for row in pure_pri_rows):
+              raise SystemExit("purePri response contains a non-object item")
+
+          print(f"PURE_PRI_RESULT_COUNT={len(pure_pri_rows)}")
+          for row in sorted(pure_pri_rows, key=lambda value: str(value.get("id", ""))):
+              required = ("id", "name", "originalName", "type", "detail", "value")
+              missing = [key for key in required if key not in row]
+              if missing:
+                  raise SystemExit(
+                      f"purePri item {row.get('id')} missing fields: {missing}"
+                  )
+              print(
+                  "PURE_PRI_ITEM="
+                  + json.dumps(
+                      {key: row[key] for key in required},
+                      ensure_ascii=False,
+                      sort_keys=True,
+                  )
+              )
+
+          for excluded_id in (3, 18):
+              excluded_url = f"https://{host}/nice/CN/item/{excluded_id}"
+              excluded_request = Request(
+                  excluded_url,
+                  headers={
+                      "Accept": "application/json",
+                      "User-Agent": "FGO-Bilibili-DailyBonus read-only resource audit",
+                  },
+              )
+              with urlopen(excluded_request, timeout=30) as response:
+                  excluded = json.load(response)
+              if not isinstance(excluded, dict) or excluded.get("id") != excluded_id:
+                  raise SystemExit(
+                      f"Unexpected exclusion detail for ID {excluded_id}"
+                  )
+              print(
+                  "PURE_PRI_EXCLUDED="
+                  + json.dumps(
+                      {
+                          key: excluded.get(key)
+                          for key in ("id", "name", "originalName", "type")
+                      },
+                      ensure_ascii=False,
+                      sort_keys=True,
+                  )
+              )
+              if excluded.get("type") == "purePri":
+                  raise SystemExit(
+                      f"ID {excluded_id} is unexpectedly type purePri"
+                  )
+
           print("CACHE_WRITE=NONE")
           PY
