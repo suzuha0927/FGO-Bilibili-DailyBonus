@@ -22,16 +22,15 @@ TIMEOUT = (5, 12)
 DATA_DIR = Path(__file__).resolve().parent / "data"
 DATABASE_FILE = DATA_DIR / "cn_items.json"
 
-# Candidate exact names for display; Atlas CN spellings still need API confirmation.
+# Exact Atlas CN names and their player-facing inventory labels.
 RESOURCE_NAME_ALIASES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("呼符", ("呼符",)),
     ("圣晶片", ("圣晶片",)),
     ("金苹果", ("金苹果", "黄金果实")),
     ("银苹果", ("银苹果", "白银果实")),
-    ("铜苹果", ("铜苹果", "青铜果实")),
-    ("蓝苹果", ("蓝苹果", "青苹果")),
-    ("蓝苹果树苗", ("蓝苹果树苗", "青苹果树苗")),
-    ("白方块", ("白方块",)),
+    ("蓝苹果", ("蓝苹果", "青苹果", "青铜果实")),
+    ("蓝苹果树苗", ("蓝苹果树苗", "青苹果树苗", "青铜树苗")),
+    ("白方块", ("白方块", "纯净棱镜")),
     ("圣杯", ("圣杯",)),
     ("友情点", ("友情点",)),
 )
@@ -129,21 +128,22 @@ def get_resource_inventory(
     ...     "SIM-FRAGMENT": "圣晶片",
     ...     "SIM-GOLD-APPLE": "黄金果实",
     ...     "SIM-SILVER-APPLE": "银苹果",
-    ...     "SIM-BRONZE-APPLE": "铜苹果",
-    ...     "SIM-BLUE-APPLE": "青苹果",
-    ...     "SIM-APPLE-SAPLING": "青苹果树苗",
-    ...     "SIM-WHITE-CUBE": "白方块",
+    ...     "SIM-BLUE-APPLE": "青铜果实",
+    ...     "SIM-APPLE-SAPLING": "青铜树苗",
+    ...     "SIM-WHITE-CUBE": "纯净棱镜",
     ...     "SIM-GRAIL": "圣杯",
     ...     "SIM-FRIEND-POINT": "友情点",
     ...     "SIM-EVENT": "呼符活动兑换券",
     ...     "SIM-RARE-PRISM": "稀有魔力棱镜",
+    ...     "SIM-RED-COPPER-APPLE": "赤铜果实",
+    ...     "SIM-OLD-FRUIT": "悠久果实",
     ... }
     >>> simulated_items = [
     ...     {"itemId": item_id, "num": index}
     ...     for index, item_id in enumerate(simulated_names, start=1)
     ... ]
     >>> get_resource_inventory(simulated_items, simulated_names)
-    [('呼符', 1), ('圣晶片', 2), ('金苹果', 3), ('银苹果', 4), ('铜苹果', 5), ('蓝苹果', 6), ('蓝苹果树苗', 7), ('白方块', 8), ('圣杯', 9), ('友情点', 10)]
+    [('呼符', 1), ('圣晶片', 2), ('金苹果', 3), ('银苹果', 4), ('蓝苹果', 5), ('蓝苹果树苗', 6), ('白方块', 7), ('圣杯', 8), ('友情点', 9)]
     """
     inventory: dict[str, int] = {}
 
