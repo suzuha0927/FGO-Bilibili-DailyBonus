@@ -14,6 +14,7 @@ import time
 
 import fgo_cn
 from item_database import (
+    RESOURCE_ITEM_ID_TO_LABEL,
     RESOURCE_NAME_ALIASES,
     get_cached_item_names,
     get_resource_inventory,
@@ -66,9 +67,10 @@ def _format_resource_inventory_lines(
     user_items: list[dict],
     item_names: dict[str, str],
     *,
-    complete_snapshot: bool | None = True,
+    complete_snapshot: bool | None = None,
+    snapshot_available: bool = True,
 ) -> list[str]:
-    """格式化库存摘要并标明快照完整性和未命中缓存的物品。
+    """格式化资源数量；只有显式确认完整时才报告资源未出现。
 
     >>> lines = _format_resource_inventory_lines(
     ...     [{"itemId": "SIM-TICKET", "num": 5},
@@ -76,63 +78,84 @@ def _format_resource_inventory_lines(
     ...     {"SIM-TICKET": "呼符", "SIM-EVENT": "呼符活动兑换券"},
     ...     complete_snapshot=False,
     ... )
-    >>> lines[2], lines[-1]
-    ('  呼符：5', '  当前只有 updated 增量；未出现的资源库存状态未知')
-    >>> lines = _format_resource_inventory_lines(
-    ...     [{"itemId": "SIM-TICKET", "num": 5}],
-    ...     {},
-    ... )
-    >>> lines[2], lines[-1]
-    ('  呼符：本次完整快照未出现', '  本地名称缓存未命中 1 条 userItem 记录；未纳入资源统计')
-    >>> _format_resource_inventory_lines([], {}, complete_snapshot=None)
-    ['', '资源库存：TopLogin 未返回 userItem 快照；库存状态未知']
+    >>> next(line for line in lines if line.startswith("  呼符："))
+    '  呼符：5'
+    >>> next(line for line in lines if line.startswith("  圣晶片："))
+    '  圣晶片：快照完整性未知'
+    >>> lines[-1]
+    '  当前只有 updated 增量；未出现的资源库存状态未知'
+    >>> lines = _format_resource_inventory_lines([], {}, complete_snapshot=True)
+    >>> next(line for line in lines if line.startswith("  金苹果："))
+    '  金苹果：完整快照已证实但未出现'
     """
     inventory = get_resource_inventory(user_items, item_names)
     lines = ["", "资源库存："]
 
-    if complete_snapshot is None:
-        lines[-1] += "TopLogin 未返回 userItem 快照；库存状态未知"
-        return lines
-
-    uncached_ids = {
-        str(item["itemId"])
-        for item in user_items
-        if (
-            isinstance(item, dict)
-            and item.get("itemId") is not None
-            and str(item["itemId"]) not in item_names
-        )
-    }
     inventory_by_name = dict(inventory)
-    if complete_snapshot:
-        for resource_name, _aliases in RESOURCE_NAME_ALIASES:
-            if resource_name in inventory_by_name:
-                lines.append(
-                    f"  {resource_name}：{inventory_by_name[resource_name]}"
-                )
-            else:
-                lines.append(
-                    f"  {resource_name}：本次完整快照未出现"
-                )
-    else:
-        lines.extend(
-            f"  {resource_name}：{quantity}"
-            for resource_name, quantity in inventory
-        )
+    aliases_by_label = dict(RESOURCE_NAME_ALIASES)
+    unrecognized_labels = set()
+    for item in user_items:
+        if not isinstance(item, dict) or item.get("itemId") is None:
+            continue
+        item_id = str(item["itemId"])
+        expected_label = RESOURCE_ITEM_ID_TO_LABEL.get(item_id)
+        if expected_label is None:
+            continue
+        name = item_names.get(item_id)
+        if (
+            not isinstance(name, str)
+            or name.strip() not in aliases_by_label[expected_label]
+        ):
+            unrecognized_labels.add(expected_label)
+
+    for resource_name, _aliases in RESOURCE_NAME_ALIASES:
+        if resource_name in inventory_by_name:
+            value = str(inventory_by_name[resource_name])
+            if resource_name in unrecognized_labels:
+                value += "（另有目标 ID 出现但名称无法识别，数量可能不完整）"
+            lines.append(f"  {resource_name}：{value}")
+        elif resource_name in unrecognized_labels:
+            lines.append(f"  {resource_name}：目标 ID 出现但名称无法识别")
+        elif complete_snapshot is True:
+            lines.append(f"  {resource_name}：完整快照已证实但未出现")
+        else:
+            lines.append(f"  {resource_name}：快照完整性未知")
+
+    if not snapshot_available:
+        lines.append("  TopLogin 未返回 userItem 快照")
+    elif complete_snapshot is False:
         lines.append(
             "  当前只有 updated 增量；未出现的资源库存状态未知"
-        )
-
-    if uncached_ids:
-        lines.append(
-            f"  本地名称缓存未命中 {len(uncached_ids)} 条 userItem 记录；"
-            "未纳入资源统计"
         )
 
     return lines
 
 
-def summarize(payload: dict) -> str:
+def _uncached_item_ids(
+    user_items: list[dict],
+    item_names: dict[str, str],
+) -> list[str]:
+    return sorted(
+        {
+            str(item["itemId"])
+            for item in user_items
+            if (
+                isinstance(item, dict)
+                and item.get("itemId") is not None
+                and str(item["itemId"]) not in item_names
+            )
+        },
+        key=lambda item_id: (
+            (0, int(item_id)) if item_id.isdigit() else (1, item_id)
+        ),
+    )
+
+
+def _log_inventory_diagnostic(message: str) -> None:
+    print(f"[库存诊断] {message}", file=sys.stderr, flush=True)
+
+
+def summarize(payload: dict, diagnostic_cb=None) -> str:
     """从 TopLogin 数据提取御主资料、登录信息和资源库存。"""
     lines = []
     cache = payload.get("cache") or {}
@@ -198,7 +221,7 @@ def summarize(payload: dict) -> str:
 
     replaced_items = replaced.get("userItem")
     updated_items = updated.get("userItem")
-    has_full_item_snapshot = isinstance(replaced_items, list)
+    has_replaced_item_list = isinstance(replaced_items, list)
     has_updated_item_records = isinstance(updated_items, list)
 
     # 合并完整快照与增量更新，同一 itemId 仅保留一条，updated 字段优先。
@@ -219,18 +242,26 @@ def summarize(payload: dict) -> str:
             }
 
     user_items = list(user_items_by_id.values())
-    if has_full_item_snapshot or has_updated_item_records:
+    if has_replaced_item_list or has_updated_item_records:
         item_ids = [
             str(item["itemId"])
             for item in user_items
             if item.get("itemId") is not None
         ]
         item_names = get_cached_item_names(item_ids)
+        uncached_ids = _uncached_item_ids(user_items, item_names)
+        if diagnostic_cb is not None and uncached_ids:
+            diagnostic_cb(
+                f"{len(uncached_ids)} 个不同 itemId 未命中本地名称缓存: "
+                + ", ".join(uncached_ids)
+            )
         lines.extend(
             _format_resource_inventory_lines(
                 user_items,
                 item_names,
-                complete_snapshot=has_full_item_snapshot,
+                complete_snapshot=(
+                    None if has_replaced_item_list else False
+                ),
             )
         )
     else:
@@ -239,6 +270,7 @@ def summarize(payload: dict) -> str:
                 [],
                 {},
                 complete_snapshot=None,
+                snapshot_available=False,
             )
         )
 
@@ -352,7 +384,8 @@ def main() -> int:
 
     print()
     print("===== 签到成功 =====")
-    print(summarize(payload))
+    summary = summarize(payload, diagnostic_cb=_log_inventory_diagnostic)
+    print(summary)
     if apple is not None:
         if apple.get("ap_before") is not None:
             tail = f" (AP {apple['ap_before']}" + (
@@ -375,7 +408,7 @@ def main() -> int:
 
     try:
         write_report(
-            summary=summarize(payload),
+            summary=summary,
             log_messages=_LOG_MESSAGES,
             apple=apple,
             elapsed=elapsed,
