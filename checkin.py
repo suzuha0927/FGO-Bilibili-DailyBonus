@@ -452,7 +452,7 @@ def main() -> int:
 
     print()
     print("===== 签到成功 =====")
-    summary = summarize(payload, diagnostic_cb=_log_inventory_diagnostic)
+    summary = summarize(payload)
     print(summary)
     if apple is not None:
         if apple.get("ap_before") is not None:
