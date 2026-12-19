@@ -13,7 +13,11 @@ import sys
 import time
 
 import fgo_cn
-from item_database import get_cached_item_names, get_resource_inventory
+from item_database import (
+    RESOURCE_NAME_ALIASES,
+    get_cached_item_names,
+    get_resource_inventory,
+)
 from notification.report import write_report
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -61,38 +65,83 @@ def save_auth(auth: dict, from_env: bool) -> None:
 def _format_resource_inventory_lines(
     user_items: list[dict],
     item_names: dict[str, str],
+    *,
+    complete_snapshot: bool | None = True,
 ) -> list[str]:
-    """格式化库存摘要；docstring 中的 SIM-* 数据仅用于模拟测试。
+    """格式化库存摘要并标明快照完整性和未命中缓存的物品。
 
-    >>> _format_resource_inventory_lines(
+    >>> lines = _format_resource_inventory_lines(
     ...     [{"itemId": "SIM-TICKET", "num": 5},
     ...      {"itemId": "SIM-EVENT", "num": 9}],
     ...     {"SIM-TICKET": "呼符", "SIM-EVENT": "呼符活动兑换券"},
+    ...     complete_snapshot=False,
     ... )
-    ['', '资源库存：', '  呼符：5']
-    >>> _format_resource_inventory_lines(
+    >>> lines[2], lines[-1]
+    ('  呼符：5', '  当前只有 updated 增量；未出现的资源库存状态未知')
+    >>> lines = _format_resource_inventory_lines(
     ...     [{"itemId": "SIM-TICKET", "num": 5}],
     ...     {},
     ... )
-    ['', '资源库存：Atlas 本地缓存暂未匹配到目标物品']
+    >>> lines[2], lines[-1]
+    ('  呼符：本次完整快照未出现', '  本地名称缓存未命中 1 条 userItem 记录；未纳入资源统计')
+    >>> _format_resource_inventory_lines([], {}, complete_snapshot=None)
+    ['', '资源库存：TopLogin 未返回 userItem 快照；库存状态未知']
     """
     inventory = get_resource_inventory(user_items, item_names)
-    if not inventory:
-        return ["", "资源库存：Atlas 本地缓存暂未匹配到目标物品"]
+    lines = ["", "资源库存："]
 
-    return [
-        "",
-        "资源库存：",
-        *(f"  {resource_name}：{quantity}" for resource_name, quantity in inventory),
-    ]
+    if complete_snapshot is None:
+        lines[-1] += "TopLogin 未返回 userItem 快照；库存状态未知"
+        return lines
+
+    uncached_ids = {
+        str(item["itemId"])
+        for item in user_items
+        if (
+            isinstance(item, dict)
+            and item.get("itemId") is not None
+            and str(item["itemId"]) not in item_names
+        )
+    }
+    inventory_by_name = dict(inventory)
+    if complete_snapshot:
+        for resource_name, _aliases in RESOURCE_NAME_ALIASES:
+            if resource_name in inventory_by_name:
+                lines.append(
+                    f"  {resource_name}：{inventory_by_name[resource_name]}"
+                )
+            else:
+                lines.append(
+                    f"  {resource_name}：本次完整快照未出现"
+                )
+    else:
+        lines.extend(
+            f"  {resource_name}：{quantity}"
+            for resource_name, quantity in inventory
+        )
+        lines.append(
+            "  当前只有 updated 增量；未出现的资源库存状态未知"
+        )
+
+    if uncached_ids:
+        lines.append(
+            f"  本地名称缓存未命中 {len(uncached_ids)} 条 userItem 记录；"
+            "未纳入资源统计"
+        )
+
+    return lines
 
 
 def summarize(payload: dict) -> str:
-    """从 TopLogin 完整快照提取御主资料、登录信息和资源库存。"""
+    """从 TopLogin 数据提取御主资料、登录信息和资源库存。"""
     lines = []
     cache = payload.get("cache") or {}
     replaced = cache.get("replaced") or {}
     updated = cache.get("updated") or {}
+    if not isinstance(replaced, dict):
+        replaced = {}
+    if not isinstance(updated, dict):
+        updated = {}
 
     def first_record(section, key):
         records = section.get(key) or []
@@ -147,7 +196,12 @@ def summarize(payload: dict) -> str:
             f"累计登录：{user_login.get('totalLoginCount', '?')} 天"
         )
 
-    # 合并完整快照与增量更新，updated 中的同 ID 记录优先。
+    replaced_items = replaced.get("userItem")
+    updated_items = updated.get("userItem")
+    has_full_item_snapshot = isinstance(replaced_items, list)
+    has_updated_item_records = isinstance(updated_items, list)
+
+    # 合并完整快照与增量更新，同一 itemId 仅保留一条，updated 字段优先。
     user_items_by_id = {}
     for section in (replaced, updated):
         records = section.get("userItem") or []
@@ -165,16 +219,28 @@ def summarize(payload: dict) -> str:
             }
 
     user_items = list(user_items_by_id.values())
-
-    if isinstance(user_items, list) and user_items:
+    if has_full_item_snapshot or has_updated_item_records:
         item_ids = [
-            str(item.get("itemId"))
+            str(item["itemId"])
             for item in user_items
-            if isinstance(item, dict) and item.get("itemId") is not None
+            if item.get("itemId") is not None
         ]
-
         item_names = get_cached_item_names(item_ids)
-        lines.extend(_format_resource_inventory_lines(user_items, item_names))
+        lines.extend(
+            _format_resource_inventory_lines(
+                user_items,
+                item_names,
+                complete_snapshot=has_full_item_snapshot,
+            )
+        )
+    else:
+        lines.extend(
+            _format_resource_inventory_lines(
+                [],
+                {},
+                complete_snapshot=None,
+            )
+        )
 
     for resp in payload.get("response") or []:
         if not isinstance(resp, dict):
