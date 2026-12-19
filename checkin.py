@@ -69,6 +69,7 @@ def _format_resource_inventory_lines(
     *,
     complete_snapshot: bool | None = None,
     snapshot_available: bool = True,
+    friend_point: int | None = None,
 ) -> list[str]:
     """格式化资源数量；只有显式确认完整时才报告资源未出现。
 
@@ -88,7 +89,11 @@ def _format_resource_inventory_lines(
     >>> next(line for line in lines if line.startswith("  金苹果："))
     '  金苹果：完整快照已证实但未出现'
     """
-    inventory = get_resource_inventory(user_items, item_names)
+    inventory_items = [
+        item for item in user_items
+        if str(item.get("itemId")) != "4"
+    ]
+    inventory = get_resource_inventory(inventory_items, item_names)
     lines = ["", "资源库存："]
 
     inventory_by_name = dict(inventory)
@@ -109,6 +114,12 @@ def _format_resource_inventory_lines(
             unrecognized_labels.add(expected_label)
 
     for resource_name, _aliases in RESOURCE_NAME_ALIASES:
+        if resource_name == "友情点":
+            if friend_point is not None:
+                lines.append(f"  友情点：{friend_point}")
+            else:
+                lines.append("  友情点：未知")
+            continue
         if resource_name in inventory_by_name:
             value = str(inventory_by_name[resource_name])
             if resource_name in unrecognized_labels:
@@ -153,6 +164,36 @@ def _uncached_item_ids(
 
 def _log_inventory_diagnostic(message: str) -> None:
     print(f"[库存诊断] {message}", file=sys.stderr, flush=True)
+
+
+def _get_friend_point(replaced: dict, updated: dict) -> int | None:
+    """合并 tblUserGame，并返回最新可靠的 friendPoint；不读取 weekFriendPoint。"""
+    records_by_user = {}
+
+    for section in (replaced, updated):
+        records = section.get("tblUserGame") or []
+        if not isinstance(records, list):
+            continue
+
+        for record in records:
+            if not isinstance(record, dict):
+                continue
+
+            user_id = record.get("userId")
+            key = str(user_id) if user_id not in (None, "") else "__unknown_user__"
+            records_by_user[key] = {
+                **records_by_user.get(key, {}),
+                **record,
+            }
+
+    for record in records_by_user.values():
+        if "friendPoint" in record:
+            try:
+                return int(record["friendPoint"])
+            except (TypeError, ValueError):
+                continue
+
+    return None
 
 
 def summarize(payload: dict, diagnostic_cb=None) -> str:
@@ -242,6 +283,7 @@ def summarize(payload: dict, diagnostic_cb=None) -> str:
             }
 
     user_items = list(user_items_by_id.values())
+    friend_point = _get_friend_point(replaced, updated)
     if has_replaced_item_list or has_updated_item_records:
         item_ids = [
             str(item["itemId"])
@@ -259,9 +301,8 @@ def summarize(payload: dict, diagnostic_cb=None) -> str:
             _format_resource_inventory_lines(
                 user_items,
                 item_names,
-                complete_snapshot=(
-                    None if has_replaced_item_list else False
-                ),
+                complete_snapshot=True if has_replaced_item_list else False,
+                friend_point=friend_point,
             )
         )
     else:
@@ -271,6 +312,7 @@ def summarize(payload: dict, diagnostic_cb=None) -> str:
                 {},
                 complete_snapshot=None,
                 snapshot_available=False,
+                friend_point=friend_point,
             )
         )
 

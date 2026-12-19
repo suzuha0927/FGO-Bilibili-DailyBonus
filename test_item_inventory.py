@@ -219,7 +219,8 @@ class ItemInventoryTests(unittest.TestCase):
         self.assertIn("  蓝苹果：8", summary)
         self.assertIn("  圣晶片：16", summary)
         self.assertIn("  金苹果：0", summary)
-        self.assertIn("  银苹果：快照完整性未知", summary)
+        self.assertIn("  银苹果：完整快照已证实但未出现", summary)
+        self.assertIn("  友情点：未知", summary)
 
     def test_different_fragment_ids_aggregate_only_as_simulated_inventory(self):
         # Unit fixture covers the current name-based sum; it is not evidence that
@@ -255,7 +256,7 @@ class ItemInventoryTests(unittest.TestCase):
         )
         self.assertNotIn("999999", summary)
         self.assertNotIn("未命中本地名称缓存", summary)
-        self.assertIn("金苹果：快照完整性未知", summary)
+        self.assertIn("金苹果：完整快照已证实但未出现", summary)
 
     def test_resource_id_without_a_cached_name_is_reported_as_unrecognized(self):
         lines = checkin._format_resource_inventory_lines(
@@ -273,8 +274,103 @@ class ItemInventoryTests(unittest.TestCase):
                 },
             }
         })
-        self.assertIn("呼符：快照完整性未知", summary)
-        self.assertNotIn("完整快照已证实", summary)
+        self.assertIn("呼符：完整快照已证实但未出现", summary)
+        self.assertIn("友情点：未知", summary)
+
+    def test_replaced_complete_snapshot_reports_absent_target_resource(self):
+        summary = self.summarize_offline({
+            "cache": {
+                "replaced": {
+                    "userItem": [{"itemId": 16, "num": 9}],
+                    "tblUserGame": [{"friendPoint": 6300}],
+                },
+            }
+        })
+        self.assertIn("圣晶片：9", summary)
+        self.assertIn("  呼符：完整快照已证实但未出现", summary)
+        self.assertIn("  金苹果：完整快照已证实但未出现", summary)
+        self.assertIn("  友情点：6300", summary)
+
+    def test_friend_point_from_replaced_tbl_user_game(self):
+        summary = self.summarize_offline({
+            "cache": {
+                "replaced": {
+                    "userItem": [],
+                    "tblUserGame": [{"userId": "1001", "friendPoint": 6300}],
+                },
+            }
+        })
+        self.assertIn("  友情点：6300", summary)
+
+    def test_week_friend_point_is_not_balance(self):
+        summary = self.summarize_offline({
+            "cache": {
+                "replaced": {
+                    "userItem": [],
+                    "tblUserGame": [{
+                        "userId": "1001",
+                        "weekFriendPoint": 9999,
+                    }],
+                },
+            }
+        })
+        self.assertIn("  友情点：未知", summary)
+        self.assertNotIn("9999", summary)
+
+    def test_updated_tbl_user_game_overrides_replaced_balance(self):
+        summary = self.summarize_offline({
+            "cache": {
+                "replaced": {
+                    "tblUserGame": [{"userId": "1001", "friendPoint": 6300}],
+                },
+                "updated": {
+                    "tblUserGame": [{"userId": "1001", "friendPoint": 6400}],
+                },
+            }
+        })
+        self.assertIn("  友情点：6400", summary)
+        self.assertNotIn("12700", summary)
+
+    def test_friend_point_explicit_zero_is_not_treated_as_missing(self):
+        summary = self.summarize_offline({
+            "cache": {
+                "replaced": {
+                    "tblUserGame": [{"userId": "1001", "friendPoint": 0}],
+                },
+            }
+        })
+        self.assertIn("  友情点：0", summary)
+
+    def test_friend_point_missing_is_unknown(self):
+        summary = self.summarize_offline({
+            "cache": {
+                "replaced": {
+                    "tblUserGame": [{"userId": "1001"}],
+                },
+            }
+        })
+        self.assertIn("  友情点：未知", summary)
+
+    def test_friend_point_uses_tbl_user_game_not_item_id_four(self):
+        summary = self.summarize_offline({
+            "cache": {
+                "replaced": {
+                    "userItem": [{"itemId": 104, "num": 3}],
+                    "tblUserGame": [{"userId": "1001", "friendPoint": 6300}],
+                },
+            }
+        })
+        self.assertIn("  友情点：6300", summary)
+
+        item_only = self.summarize_offline({
+            "cache": {
+                "replaced": {
+                    "userItem": [{"itemId": 4, "num": 999}],
+                },
+            }
+        })
+        self.assertIn("  友情点：未知", item_only)
+        self.assertNotIn("999", item_only)
 
     def test_incremental_only_or_missing_snapshot_does_not_claim_absence(self):
         incremental = self.summarize_offline({
