@@ -11,7 +11,7 @@ CONFIG_FILE = Path(__file__).with_name("events.json")
 
 
 def _user_gacha_records(payload):
-    """合并 TopLogin 中的 userGacha，updated 优先。"""
+    """按记录顺序合并 userGacha，updated 字段覆盖 replaced。"""
     cache = payload.get("cache") or {}
     result = {}
 
@@ -28,7 +28,8 @@ def _user_gacha_records(payload):
 
             gacha_id = record.get("gachaId")
             if gacha_id not in (None, ""):
-                result[str(gacha_id)] = record
+                merged = result.setdefault(str(gacha_id), {})
+                merged.update(record)
 
     return result
 
