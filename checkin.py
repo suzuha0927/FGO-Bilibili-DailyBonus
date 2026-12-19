@@ -290,13 +290,39 @@ def summarize(payload: dict, diagnostic_cb=None) -> str:
             for item in user_items
             if item.get("itemId") is not None
         ]
-        item_names = get_cached_item_names(item_ids)
-        uncached_ids = _uncached_item_ids(user_items, item_names)
-        if diagnostic_cb is not None and uncached_ids:
-            diagnostic_cb(
-                f"{len(uncached_ids)} 个不同 itemId 未命中本地名称缓存: "
-                + ", ".join(uncached_ids)
+        item_names = get_item_names(item_ids)
+
+        if diagnostic_cb is not None:
+            resolved_ids = sorted(
+                item_names,
+                key=lambda item_id: (
+                    (0, int(item_id))
+                    if item_id.isdigit()
+                    else (1, item_id)
+                ),
             )
+
+            if resolved_ids:
+                diagnostic_cb(
+                    f"Atlas CN 库存物品名称映射："
+                    f"成功 {len(resolved_ids)} 项\n"
+                    + "\n".join(
+                        f"{item_id}：{item_names[item_id]}"
+                        for item_id in resolved_ids
+                    )
+                )
+
+            uncached_ids = _uncached_item_ids(
+                user_items,
+                item_names,
+            )
+
+            if uncached_ids:
+                diagnostic_cb(
+                    f"Atlas CN 仍未匹配："
+                    f"{len(uncached_ids)} 项\n"
+                    + ", ".join(uncached_ids)
+                )
         lines.extend(
             _format_resource_inventory_lines(
                 user_items,
