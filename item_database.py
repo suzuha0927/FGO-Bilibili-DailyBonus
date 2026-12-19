@@ -236,42 +236,67 @@ def get_item_name(item_id: int, log_cb=None) -> str:
 
         return f"未知物品 (ID: {item_id})"
 
-ATLAS_SVT_URL = "https://api.atlasacademy.io/nice/CN/servant/{}"
+ATLAS_SVT_URL = "https://api.atlasacademy.io/nice/CN/svt/{}"
 
 
-def get_gacha_object_name(object_id: int, log_cb=None) -> str:
-    """查询本次召唤获得的 SVT 或普通物品名称。"""
+def get_gacha_object_name(
+    object_type: int,
+    object_id: int,
+    log_cb=None,
+) -> str:
+    """根据 FGO 召唤结果类型和对象 ID 查询 Atlas CN 名称。"""
 
-    object_id = int(object_id)
-    key = str(object_id)
+    try:
+        object_type = int(object_type)
+        object_id = int(object_id)
+    except (TypeError, ValueError):
+        return f"未知召唤对象 (type={object_type}, ID={object_id})"
+
+    # 当前已通过真实召唤响应样本核实：
+    # type=1 对应 Atlas SVT 对象，包括礼装、经验卡等。
+    # 其他类型尚未核实，不擅自猜测接口。
+    if object_type != 1:
+        if log_cb:
+            log_cb(
+                f"暂不支持的召唤对象类型: "
+                f"type={object_type}, ID={object_id}"
+            )
+        return f"未知召唤对象 (type={object_type}, ID={object_id})"
 
     database = _load_database()
     gacha_objects = database.setdefault("gacha_objects", {})
+    key = f"{object_type}:{object_id}"
 
     cached_name = gacha_objects.get(key)
     if isinstance(cached_name, str) and cached_name:
         return cached_name
 
-    # SVT 接口覆盖从者、概念礼装等；
-    # 普通道具再回退到 Atlas Item 接口。
-    for url in (
-        ATLAS_SVT_URL.format(object_id),
-        ATLAS_ITEM_URL.format(object_id),
-    ):
-        try:
-            response = requests.get(url, timeout=TIMEOUT)
-            response.raise_for_status()
-            name = _extract_name(response.json())
+    try:
+        response = requests.get(
+            ATLAS_SVT_URL.format(object_id),
+            timeout=TIMEOUT,
+        )
+        response.raise_for_status()
 
-            if name:
-                gacha_objects[key] = name
-                _save_database(database)
-                return name
+        name = _extract_name(response.json())
+        if not name:
+            raise ValueError("Atlas 响应中没有召唤对象名称")
 
-        except (requests.RequestException, ValueError):
-            continue
+        gacha_objects[key] = name
+        _save_database(database)
 
-    if log_cb:
-        log_cb(f"召唤物品名称查询失败: ID={object_id}")
+        if log_cb:
+            log_cb(
+                f"召唤对象数据库新增: {name} (ID={object_id})"
+            )
 
-    return f"未知物品（ID: {object_id}）"
+        return name
+
+    except Exception as exc:
+        if log_cb:
+            log_cb(
+                f"召唤对象名称查询失败: "
+                f"type={object_type}, ID={object_id}, {exc}"
+            )
+
+        return f"未知召唤对象 (ID: {object_id})"
