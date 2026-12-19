@@ -300,3 +300,98 @@ def get_gacha_object_name(
             )
 
         return f"未知召唤对象 (ID: {object_id})"
+
+ATLAS_ITEM_EXPORT_URL = (
+    "https://api.atlasacademy.io/export/CN/nice_item.json"
+)
+
+
+def get_item_names(
+    item_ids: list[int | str],
+    log_cb=None,
+) -> dict[str, str]:
+    """批量从 Atlas CN 完整物品数据中获取名称并缓存。"""
+
+    database = _load_database()
+    items = database.setdefault("items", {})
+
+    requested_ids = {str(item_id) for item_id in item_ids}
+
+    # 只查询本地缓存中没有名称的 ID。
+    missing_ids = {
+        item_id
+        for item_id in requested_ids
+        if not isinstance(items.get(item_id), str)
+        or not items[item_id]
+    }
+
+    if not missing_ids:
+        return {
+            item_id: items[item_id]
+            for item_id in requested_ids
+        }
+
+    try:
+        if log_cb:
+            log_cb(
+                f"Atlas CN 批量查询："
+                f"{len(missing_ids)} 个 ID 未命中本地缓存"
+            )
+
+        response = requests.get(
+            ATLAS_ITEM_EXPORT_URL,
+            timeout=(10, 60),
+        )
+        response.raise_for_status()
+
+        payload = response.json()
+
+        if not isinstance(payload, list):
+            raise ValueError("Atlas 物品导出数据格式错误")
+
+        added = {}
+
+        for entry in payload:
+            if not isinstance(entry, dict):
+                continue
+
+            item_id = entry.get("id")
+            name = entry.get("name")
+
+            if item_id is None:
+                continue
+
+            key = str(item_id)
+
+            if key not in missing_ids:
+                continue
+
+            if not isinstance(name, str) or not name:
+                continue
+
+            items[key] = name
+            added[key] = name
+
+        if added:
+            _save_database(database)
+
+        if log_cb:
+            log_cb(
+                f"Atlas CN 批量查询完成："
+                f"新增 {len(added)} 个名称，"
+                f"仍有 {len(missing_ids) - len(added)} 个未匹配"
+            )
+
+    except Exception as exc:
+        if log_cb:
+            log_cb(
+                f"Atlas CN 批量查询失败："
+                f"{type(exc).__name__}: {exc}"
+            )
+
+    return {
+        item_id: items[item_id]
+        for item_id in requested_ids
+        if isinstance(items.get(item_id), str)
+        and items[item_id]
+    }
