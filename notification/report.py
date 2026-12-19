@@ -146,7 +146,7 @@ def build_report(
 
     lines.extend([
         "",
-        "三、AP 与苹果合成",
+        "二、AP 与苹果合成",
         *_format_apple(apple),
         "",
         f"本次运行耗时：{elapsed:.1f} 秒",
