@@ -132,12 +132,9 @@ def build_report(
     """
 
     lines = [
-        "【FGO 每日运行报告】",
+        "【FGO 每日任务报告】",
         "",
-        "一、御主资料与资源",
-        summary or "未取得账号摘要",
-        "",
-        "二、自动任务结果",
+        "一、本次任务结果",
     ]
 
     task_results = _collect_task_results(log_messages)
