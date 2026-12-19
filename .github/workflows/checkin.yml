@@ -19,14 +19,6 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
-      
-      - name: Restore Atlas CN item database
-        uses: actions/cache@v4
-        with:
-          path: data/cn_items.json
-          key: atlas-cn-items-${{ github.run_id }}
-          restore-keys: |
-            atlas-cn-items-
 
       - name: Restore Atlas CN gacha database
         uses: actions/cache@v4
@@ -53,6 +45,21 @@ jobs:
           FGO_AUTH_JSON: ${{ secrets.FGO_AUTH_JSON }}
           FGO_APPLE_NUM: ${{ vars.FGO_APPLE_NUM || '999' }}
           FGO_APPLE_AP_MIN: ${{ vars.FGO_APPLE_AP_MIN || '40' }}
+
+      - name: Save updated Atlas item database
+        if: always()
+        run: |
+          if git diff --quiet -- data/cn_items.json; then
+            echo "物品数据库没有变化，无需提交"
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add data/cn_items.json
+          git commit -m "Update Atlas CN item database"
+          git push
 
       - name: Sync refreshed token back to repo secret
         if: always()
