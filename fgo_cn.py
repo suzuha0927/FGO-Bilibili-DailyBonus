@@ -77,6 +77,47 @@ PLATFORMS: dict[str, dict[str, Any]] = {
 class FgoError(RuntimeError):
     pass
 
+def _format_gacha_results(
+    gacha_infos: list[dict[str, Any]],
+    log_cb=None,
+) -> str:
+    """将本次召唤响应中的结果按名称合并数量。"""
+
+    results: dict[str, int] = {}
+
+    for info in gacha_infos:
+        if not isinstance(info, dict):
+            continue
+
+        object_type = info.get("type")
+        object_id = info.get("objectId")
+
+        if object_id is None:
+            continue
+
+        try:
+            quantity = int(info.get("num") or 1)
+        except (TypeError, ValueError):
+            quantity = 1
+
+        if quantity <= 0:
+            continue
+
+        name = get_gacha_object_name(
+            object_type,
+            object_id,
+            log_cb=log_cb,
+        )
+
+        results[name] = results.get(name, 0) + quantity
+
+    if not results:
+        return "未能解析召唤结果"
+
+    return "、".join(
+        f"{name} ×{quantity}"
+        for name, quantity in results.items()
+    )
 
 # ================= B站扫码授权 =================
 
@@ -1185,6 +1226,12 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
 
         usk = _next_usk(next_seed)
         log_cb("免费友情十连成功: 常驻友情池 10 次")
+
+        gacha_result_text = _format_gacha_results(
+            gacha_infos,
+            log_cb=log_cb,
+        )
+        log_cb(f"免费友情十连获得：{gacha_result_text}")
       
     # 7/8 限时友情池及剧情池每日免费召唤
     event_pools = get_due_pools(payload, log_cb)
@@ -1371,6 +1418,12 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
 
         draw_type = "免费十连" if draw_num == 10 else "免费单抽"
         log_cb(f"活动召唤成功：{gacha_name}，{draw_type}")
+
+        gacha_result_text = _format_gacha_results(
+            event_infos,
+            log_cb=log_cb,
+        )
+        log_cb(f"活动召唤获得：{gacha_result_text}")
 
     # 8/8 可选: AP -> 青铜果实 合成
     apple: dict[str, Any] | None = None
