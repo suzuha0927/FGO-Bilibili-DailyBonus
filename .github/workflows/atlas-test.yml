@@ -362,3 +362,611 @@ jobs:
 
           print("CACHE_WRITE=NONE")
           PY
+
+  mooncell-probe:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    steps:
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Probe Mooncell MediaWiki APIs (read-only, rate-limited)
+        run: |
+          python - <<'PY'
+          import html
+          import json
+          import re
+          import socket
+          import time
+          from urllib.error import HTTPError, URLError
+          from urllib.parse import urlencode
+          from urllib.request import Request, urlopen
+
+          HOST = "fgo.wiki"
+          API = f"https://{HOST}/api.php"
+          USER_AGENT = (
+              "FGO-Bilibili-DailyBonus read-only source audit/1.0 "
+              "(https://github.com/suzuha0927/FGO-Bilibili-DailyBonus)"
+          )
+          CACHE_HEADERS = (
+              "Cache-Control", "Expires", "ETag", "Last-Modified", "Age",
+              "Retry-After", "X-RateLimit-Limit", "X-RateLimit-Remaining",
+              "X-RateLimit-Reset", "X-Cache",
+          )
+          last_request_at = 0.0
+
+          try:
+              addresses = sorted({
+                  result[4][0]
+                  for result in socket.getaddrinfo(
+                      HOST, 443, socket.AF_UNSPEC, socket.SOCK_STREAM
+                  )
+              })
+          except socket.gaierror as exc:
+              print(f"MOONCELL_DNS_ERROR={exc}")
+              raise SystemExit("Cannot reach Mooncell API: DNS resolution failed")
+          print(f"MOONCELL_DNS_ADDRESSES={addresses}")
+
+          def api_get(label, params):
+              global last_request_at
+              wait = 1.0 - (time.monotonic() - last_request_at)
+              if wait > 0:
+                  time.sleep(wait)
+
+              query = {
+                  **params,
+                  "format": "json",
+                  "formatversion": "2",
+                  "maxlag": "5",
+              }
+              url = API + "?" + urlencode(query)
+              print(f"REQUEST[{label}]=GET {url}")
+              request = Request(
+                  url,
+                  headers={
+                      "Accept": "application/json",
+                      "User-Agent": USER_AGENT,
+                  },
+              )
+              last_request_at = time.monotonic()
+
+              try:
+                  with urlopen(request, timeout=30) as response:
+                      status = response.status
+                      headers = response.headers
+                      body = response.read()
+              except HTTPError as exc:
+                  status = exc.code
+                  headers = exc.headers
+                  body = exc.read()
+              except URLError as exc:
+                  print(f"NETWORK_ERROR[{label}]={exc.reason}")
+                  return None, None
+              except TimeoutError as exc:
+                  print(f"TIMEOUT[{label}]={exc}")
+                  return None, None
+
+              print(f"HTTP_STATUS[{label}]={status}")
+              print(f"CONTENT_TYPE[{label}]={headers.get('Content-Type', '')}")
+              print(
+                  f"RESPONSE_HEADERS[{label}]="
+                  + json.dumps(
+                      {key: headers.get(key) for key in CACHE_HEADERS
+                       if headers.get(key) is not None},
+                      ensure_ascii=False,
+                      sort_keys=True,
+                  )
+              )
+              try:
+                  data = json.loads(body.decode("utf-8"))
+              except (UnicodeDecodeError, json.JSONDecodeError):
+                  print(
+                      f"BODY_PREFIX[{label}]="
+                      + body[:1200].decode("utf-8", errors="replace")
+                  )
+                  return None, status
+
+              if isinstance(data, dict):
+                  if data.get("error"):
+                      print(
+                          f"API_ERROR[{label}]="
+                          + json.dumps(data["error"], ensure_ascii=False)
+                      )
+                  if data.get("warnings"):
+                      print(
+                          f"API_WARNINGS[{label}]="
+                          + json.dumps(data["warnings"], ensure_ascii=False)
+                      )
+              return data, status
+
+          siteinfo, status = api_get(
+              "siteinfo",
+              {
+                  "action": "query",
+                  "meta": "siteinfo",
+                  "siprop": "general|extensions|namespaces",
+              },
+          )
+          if siteinfo is None or status is None or status >= 400:
+              raise SystemExit("Mooncell siteinfo probe failed; see response above")
+
+          query_root = siteinfo.get("query") or {}
+          general = query_root.get("general") or {}
+          extensions = query_root.get("extensions") or []
+          extension_names = [
+              str(extension.get("name", ""))
+              for extension in extensions
+              if isinstance(extension, dict)
+          ]
+          relevant_extensions = [
+              extension for extension in extensions
+              if isinstance(extension, dict)
+              and re.search(r"cargo|semantic", str(extension.get("name", "")), re.I)
+          ]
+          print(
+              "SITE_GENERAL="
+              + json.dumps(
+                  {
+                      key: general.get(key)
+                      for key in ("sitename", "generator", "articlepath", "server")
+                      if general.get(key) is not None
+                  },
+                  ensure_ascii=False,
+                  sort_keys=True,
+              )
+          )
+          print(f"EXTENSION_COUNT={len(extension_names)}")
+          print(
+              "SMW_CARGO_EXTENSIONS="
+              + json.dumps(relevant_extensions, ensure_ascii=False, sort_keys=True)
+          )
+
+          module_names = (
+              "query|parse|ask|smwinfo|cargoquery|cargofields|cargotables"
+          )
+          paraminfo, _ = api_get(
+              "api-module-paraminfo",
+              {"action": "paraminfo", "modules": module_names},
+          )
+          available_modules = set()
+          module_parameters = {}
+          if isinstance(paraminfo, dict):
+              modules = (paraminfo.get("paraminfo") or {}).get("modules") or []
+              available_modules = {
+                  module.get("name")
+                  for module in modules
+                  if isinstance(module, dict) and module.get("name")
+              }
+              module_parameters = {
+                  module.get("name"): [
+                      parameter.get("name")
+                      for parameter in module.get("parameters", [])
+                      if isinstance(parameter, dict)
+                  ]
+                  for module in modules
+                  if isinstance(module, dict) and module.get("name")
+              }
+          print(
+              "API_MODULES="
+              + json.dumps(
+                  {
+                      name: name in available_modules
+                      for name in module_names.split("|")
+                  },
+                  sort_keys=True,
+              )
+          )
+          print(
+              "API_MODULE_PARAMETERS="
+              + json.dumps(
+                  {
+                      name: module_parameters.get(name, [])
+                      for name in (
+                          "ask", "smwinfo", "cargoquery",
+                          "cargofields", "cargotables",
+                      )
+                  },
+                  sort_keys=True,
+              )
+          )
+
+          search_terms = (
+              ("道具一览", "道具一览"),
+              ("白方块", "白方块"),
+              ("纯净棱镜", "纯净棱镜"),
+              ("青铜果实", "青铜果实"),
+              ("青铜树苗", "青铜树苗"),
+              ("圣晶片", "圣晶片"),
+          )
+          selected_pages = {}
+          search_records = {}
+          for key, term in search_terms:
+              result, search_status = api_get(
+                  f"search-{key}",
+                  {
+                      "action": "query",
+                      "list": "search",
+                      "srsearch": term,
+                      "srlimit": "5",
+                  },
+              )
+              if not isinstance(result, dict) or search_status is None or search_status >= 400:
+                  continue
+
+              hits = (result.get("query") or {}).get("search") or []
+              search_records[key] = hits
+              print(f"SEARCH_HITS[{key}]={len(hits)}")
+              for hit in hits:
+                  snippet = re.sub(
+                      r"<[^>]+>", "", str(hit.get("snippet", ""))
+                  )
+                  print(
+                      "SEARCH_RESULT="
+                      + json.dumps(
+                          {
+                              "term": key,
+                              "title": hit.get("title"),
+                              "wiki_pageid": hit.get("pageid"),
+                              "size": hit.get("size"),
+                              "wordcount": hit.get("wordcount"),
+                              "timestamp": hit.get("timestamp"),
+                              "snippet": html.unescape(snippet),
+                          },
+                          ensure_ascii=False,
+                          sort_keys=True,
+                      )
+                  )
+
+              if hits:
+                  exact = [
+                      hit for hit in hits
+                      if str(hit.get("title", "")).strip().casefold()
+                      == term.casefold()
+                  ]
+                  selected_pages[key] = (
+                      exact[0] if exact else hits[0]
+                  )
+
+          page_titles = list(dict.fromkeys(
+              str(hit["title"])
+              for hit in selected_pages.values()
+              if hit.get("title")
+          ))
+          pages_by_title = {}
+          source_by_title = {}
+          template_titles = set()
+          property_names = set()
+          cargo_declarations = []
+
+          if page_titles:
+              page_data, page_status = api_get(
+                  "selected-page-details",
+                  {
+                      "action": "query",
+                      "prop": "info|extracts|templates|categories|revisions",
+                      "titles": "|".join(page_titles),
+                      "inprop": "url",
+                      "explaintext": "1",
+                      "exintro": "1",
+                      "cllimit": "max",
+                      "tllimit": "max",
+                      "rvprop": "content",
+                      "rvslots": "main",
+                  },
+              )
+              if isinstance(page_data, dict) and page_status is not None and page_status < 400:
+                  pages = (page_data.get("query") or {}).get("pages") or []
+                  for page in pages:
+                      title = str(page.get("title", ""))
+                      pages_by_title[title] = page
+                      templates = page.get("templates") or []
+                      categories = page.get("categories") or []
+                      for template in templates:
+                          if template.get("title"):
+                              template_titles.add(template["title"])
+                      revisions = page.get("revisions") or []
+                      source = ""
+                      if revisions:
+                          source = (
+                              (revisions[0].get("slots") or {})
+                              .get("main", {})
+                              .get("content", "")
+                          )
+                      source_by_title[title] = source
+
+                      print(
+                          "PAGE_METADATA="
+                          + json.dumps(
+                              {
+                                  "title": title,
+                                  "wiki_pageid": page.get("pageid"),
+                                  "fullurl": page.get("fullurl"),
+                                  "categories": [
+                                      category.get("title")
+                                      for category in categories
+                                  ],
+                                  "templates": [
+                                      template.get("title")
+                                      for template in templates
+                                  ],
+                                  "extract": str(page.get("extract", ""))[:1800],
+                              },
+                              ensure_ascii=False,
+                              sort_keys=True,
+                          )
+                      )
+                      source_lines = [
+                          line.strip()
+                          for line in source.splitlines()
+                          if re.search(
+                              r"道具|物品|名称|名字|编号|ID|用途|说明|效果|分类|类别|"
+                              r"#cargo|#set\s*:|#ask\s*:|cargo",
+                              line,
+                              re.I,
+                          )
+                      ]
+                      for line in source_lines[:24]:
+                          print(
+                              f"WIKITEXT_FIELD_OR_DATA[{title}]="
+                              + line[:500]
+                          )
+                      print(
+                          f"WIKITEXT_PREFIX[{title}]="
+                          + source[:1600].replace("\n", "\\n")
+                      )
+
+                      for match in re.finditer(
+                          r"#set\s*:\s*([^}]+)", source, re.I
+                      ):
+                          for assignment in match.group(1).split("|"):
+                              prop = assignment.split("=", 1)[0].strip()
+                              if prop and not prop.startswith("_"):
+                                  property_names.add(prop)
+                      for match in re.finditer(
+                          r"#cargo_(?:declare|store|query)\s*:\s*([^}]+)",
+                          source,
+                          re.I,
+                      ):
+                          body = match.group(1)
+                          table_match = re.search(
+                              r"(?:^|\|)\s*_table\s*=\s*([^|]+)",
+                              body,
+                              re.I,
+                          )
+                          if table_match:
+                              table = table_match.group(1).strip()
+                              fields = [
+                                  field.strip()
+                                  for field in re.findall(
+                                      r"\|\s*([A-Za-z_][\w]*)\s*=\s*[^|]+",
+                                      body,
+                                  )
+                              ]
+                              cargo_declarations.append(
+                                  {"table": table, "fields": fields}
+                              )
+
+          relevant_templates = [
+              title for title in sorted(template_titles)
+              if re.search(r"道具|物品|item", title, re.I)
+          ][:10]
+          if relevant_templates:
+              template_data, template_status = api_get(
+                  "data-template-source",
+                  {
+                      "action": "query",
+                      "prop": "revisions",
+                      "titles": "|".join(relevant_templates),
+                      "rvprop": "content",
+                      "rvslots": "main",
+                  },
+              )
+              if isinstance(template_data, dict) and template_status is not None and template_status < 400:
+                  for template in (
+                      (template_data.get("query") or {}).get("pages") or []
+                  ):
+                      revisions = template.get("revisions") or []
+                      source = ""
+                      if revisions:
+                          source = (
+                              (revisions[0].get("slots") or {})
+                              .get("main", {})
+                              .get("content", "")
+                          )
+                      source_by_title[template.get("title", "")] = source
+                      print(
+                          "DATA_TEMPLATE="
+                          + json.dumps(
+                              {
+                                  "title": template.get("title"),
+                                  "wikitext_prefix": source[:3000],
+                              },
+                              ensure_ascii=False,
+                              sort_keys=True,
+                          )
+                      )
+                      for match in re.finditer(
+                          r"#set\s*:\s*([^}]+)", source, re.I
+                      ):
+                          for assignment in match.group(1).split("|"):
+                              prop = assignment.split("=", 1)[0].strip()
+                              if prop and not prop.startswith("_"):
+                                  property_names.add(prop)
+                      for match in re.finditer(
+                          r"#cargo_(?:declare|store|query)\s*:\s*([^}]+)",
+                          source,
+                          re.I,
+                      ):
+                          body = match.group(1)
+                          table_match = re.search(
+                              r"(?:^|\|)\s*_table\s*=\s*([^|]+)",
+                              body,
+                              re.I,
+                          )
+                          if table_match:
+                              cargo_declarations.append(
+                                  {
+                                      "table": table_match.group(1).strip(),
+                                      "fields": [
+                                          field.strip()
+                                          for field in re.findall(
+                                              r"\|\s*([A-Za-z_][\w]*)\s*=\s*[^|]+",
+                                              body,
+                                          )
+                                      ],
+                                  }
+                              )
+
+          print(
+              "DISCOVERED_SMW_PROPERTIES="
+              + json.dumps(sorted(property_names), ensure_ascii=False)
+          )
+          if "ask" in available_modules and property_names and page_titles:
+              page_query = " OR ".join(
+                  f"[[{title}]]" for title in page_titles
+              )
+              printouts = "|".join(
+                  f"?{name}" for name in sorted(property_names)[:12]
+              )
+              smw_query = f"{page_query}|{printouts}"
+              smw_data, smw_status = api_get(
+                  "semantic-mediawiki-ask",
+                  {
+                      "action": "ask",
+                      "query": smw_query,
+                  },
+              )
+              if isinstance(smw_data, dict) and smw_status is not None and smw_status < 400:
+                  print(
+                      "SMW_ASK_RESULT="
+                      + json.dumps(
+                          smw_data.get("query", {}),
+                          ensure_ascii=False,
+                          sort_keys=True,
+                      )
+                  )
+          elif "ask" in available_modules:
+              print("SMW_ASK_SKIPPED=no discovered #set properties to query")
+          else:
+              print("SMW_ASK_UNAVAILABLE=ask module not listed by paraminfo")
+
+          unique_declarations = {
+              declaration["table"]: declaration
+              for declaration in cargo_declarations
+          }
+          cargo_table_names = []
+          if "cargotables" in available_modules:
+              cargo_table_data, cargo_table_status = api_get(
+                  "cargo-table-list",
+                  {"action": "cargotables"},
+              )
+              if (
+                  isinstance(cargo_table_data, dict)
+                  and cargo_table_status is not None
+                  and cargo_table_status < 400
+              ):
+                  table_records = cargo_table_data.get("cargotables") or []
+                  print(
+                      "CARGO_TABLE_LIST="
+                      + json.dumps(
+                          table_records,
+                          ensure_ascii=False,
+                          sort_keys=True,
+                      )
+                  )
+                  for record in table_records:
+                      if isinstance(record, str):
+                          cargo_table_names.append(record)
+                      elif isinstance(record, dict):
+                          name = (
+                              record.get("table")
+                              or record.get("name")
+                              or record.get("tableName")
+                          )
+                          if name:
+                              cargo_table_names.append(str(name))
+          else:
+              print("CARGO_TABLE_LIST_UNAVAILABLE=cargotables module not listed by paraminfo")
+
+          print(
+              "DISCOVERED_CARGO_TABLES="
+              + json.dumps(
+                  list(unique_declarations.values()),
+                  ensure_ascii=False,
+                  sort_keys=True,
+              )
+          )
+          if "cargofields" in available_modules:
+              candidate_tables = [
+                  table for table in cargo_table_names
+                  if re.search(r"道具|物品|item", table, re.I)
+              ]
+              candidate_tables.extend(
+                  table for table in unique_declarations
+                  if table not in candidate_tables
+              )
+              for table in candidate_tables[:5]:
+                  fields_data, fields_status = api_get(
+                      f"cargo-fields-{table}",
+                      {
+                          "action": "cargofields",
+                          "tables": table,
+                      },
+                  )
+                  if (
+                      isinstance(fields_data, dict)
+                      and fields_status is not None
+                      and fields_status < 400
+                  ):
+                      print(
+                          f"CARGO_FIELDS[{table}]="
+                          + json.dumps(
+                              fields_data.get("cargofields", fields_data),
+                              ensure_ascii=False,
+                              sort_keys=True,
+                          )
+                      )
+          else:
+              print("CARGO_FIELDS_UNAVAILABLE=cargofields module not listed by paraminfo")
+
+          if "cargoquery" in available_modules and unique_declarations:
+              titles_clause = " OR ".join(
+                  f"_pageName='{title.replace(chr(39), chr(39) * 2)}'"
+                  for title in page_titles
+              )
+              for table, declaration in list(unique_declarations.items())[:5]:
+                  fields = ["_pageName", *declaration.get("fields", [])]
+                  fields = list(dict.fromkeys(fields))
+                  cargo_data, cargo_status = api_get(
+                      f"cargoquery-{table}",
+                      {
+                          "action": "cargoquery",
+                          "tables": table,
+                          "fields": ",".join(fields),
+                          "where": titles_clause,
+                          "limit": "30",
+                      },
+                  )
+                  if isinstance(cargo_data, dict) and cargo_status is not None and cargo_status < 400:
+                      print(
+                          f"CARGO_QUERY_RESULT[{table}]="
+                          + json.dumps(
+                              cargo_data.get("cargoquery", []),
+                              ensure_ascii=False,
+                              sort_keys=True,
+                          )
+                      )
+          elif "cargoquery" in available_modules:
+              print("CARGO_QUERY_SKIPPED=no table declaration discovered in page/template source")
+          else:
+              print("CARGO_QUERY_UNAVAILABLE=cargoquery module not listed by paraminfo")
+
+          print("MUTATING_REQUESTS=NONE")
+          print("ATLAS_CACHE_WRITE=NONE")
+          PY
