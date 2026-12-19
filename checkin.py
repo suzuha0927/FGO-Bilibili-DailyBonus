@@ -16,7 +16,7 @@ import fgo_cn
 from item_database import (
     RESOURCE_ITEM_ID_TO_LABEL,
     RESOURCE_NAME_ALIASES,
-    get_cached_item_names,
+    get_item_names,
     get_resource_inventory,
 )
 from notification.report import write_report
