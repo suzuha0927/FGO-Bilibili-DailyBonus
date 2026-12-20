@@ -184,7 +184,7 @@ def _format_apple(apple: dict[str, Any] | None) -> list[str]:
     errors = [str(item) for item in (apple.get("errors") or [])]
 
     if converted > 0:
-        name = str(apple.get("name") or "青铜果实").strip()
+        name = "青铜果实"
         line = f"{name} ×{converted}"
 
         ap_before = apple.get("ap_before")
