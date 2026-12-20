@@ -37,8 +37,8 @@ BILI_NAV_URL = "https://api.bilibili.com/x/web-interface/nav"
 
 # ---- FGO 国服元数据 ----
 CHALDEA_GAMETOP_URLS = (
-    "https://data-cn.chaldea.center/gametop.json",
     "https://data.chaldea.center/gametop.json",
+    "https://data-cn.chaldea.center/gametop.json",
 )
 FGO_CONFIG_URL = "https://static.biligame.com/config/fgo.config.js"
 
