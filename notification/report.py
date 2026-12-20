@@ -47,10 +47,13 @@ def _format_login_summary(summary: str) -> list[str]:
             continue
 
         if include_resource_inventory:
-            if line[:1].isspace() and "：" in stripped:
-                label, value = stripped.split("：", 1)
-                display_name = RESOURCE_DISPLAY_NAMES.get(label, label)
-                selected.append(f"{display_name}：{value}")
+            if line[:1].isspace():
+                if "：" in stripped:
+                    label, value = stripped.split("：", 1)
+                    display_name = RESOURCE_DISPLAY_NAMES.get(label, label)
+                    selected.append(f"{display_name}：{value}")
+                else:
+                    selected.append(stripped)
                 continue
             include_resource_inventory = False
 
