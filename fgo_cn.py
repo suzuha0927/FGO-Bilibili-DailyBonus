@@ -77,6 +77,10 @@ PLATFORMS: dict[str, dict[str, Any]] = {
 class FgoError(RuntimeError):
     pass
 
+class FgoMaintenanceError(RuntimeError):
+    """FGO 服务器维护状态，不属于脚本运行故障。"""
+    pass
+
 def _format_gacha_results(
     gacha_infos: list[dict[str, Any]],
     log_cb=None,
@@ -267,8 +271,68 @@ def parse_fgo_payload(data: Any) -> dict[str, Any]:
         raise FgoError(f"无法解码 FGO 响应: {exc}") from exc
     raise FgoError("FGO 响应不是 JSON 对象")
 
+def _parse_maintenance_info(value: Any) -> dict[str, Any] | None:
+    """解析 FGO 服务器维护信息。"""
+
+    if isinstance(value, dict):
+        return value if value.get("action") == "maintain" else None
+
+    if not isinstance(value, str):
+        return None
+
+    raw = value.strip().strip("*").strip()
+
+    candidates = [raw]
+
+    if raw and not raw.startswith("{"):
+        candidates.append("{" + raw + "}")
+
+    for candidate in candidates:
+        try:
+            obj = json.loads(candidate)
+        except (TypeError, ValueError):
+            continue
+
+        if isinstance(obj, dict) and obj.get("action") == "maintain":
+            return obj
+
+    return None
+
+
+def _raise_if_maintenance(payload: dict[str, Any]) -> None:
+    """识别服务器维护响应并抛出专用异常。"""
+
+    info = _parse_maintenance_info(payload)
+
+    if info is None:
+        for item in payload.get("response") or []:
+            if not isinstance(item, dict):
+                continue
+
+            info = _parse_maintenance_info(item)
+
+            if info is None:
+                info = _parse_maintenance_info(item.get("fail"))
+
+            if info is not None:
+                break
+
+    if info is None:
+        return
+
+    title = str(info.get("title") or "服务器维护中").strip()
+    detail = str(info.get("detail") or "").strip()
+
+    message = title
+
+    if detail:
+        message += "\n" + detail
+
+    raise FgoMaintenanceError(message)
 
 def response_detail(payload: dict[str, Any], nid: str) -> dict[str, Any]:
+    _raise_if_maintenance(payload)
+  
     for item in payload.get("response") or []:
         if not isinstance(item, dict):
             continue
