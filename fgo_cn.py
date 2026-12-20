@@ -856,25 +856,82 @@ def ap_state(payload: dict[str, Any]) -> dict[str, int]:
             "server_time": server_time}
 
 
-def fetch_game_top() -> dict[str, Any]:
+def fetch_game_top(log_cb=print) -> dict[str, Any]:
     last_exc: Exception | None = None
-    for url in CHALDEA_GAMETOP_URLS:
+
+    for index, url in enumerate(CHALDEA_GAMETOP_URLS, start=1):
+        started = time.perf_counter()
+
         try:
             r = requests.get(url, timeout=TIMEOUT)
             r.raise_for_status()
             cn = r.json().get("CN")
+
+            elapsed = time.perf_counter() - started
+
             if isinstance(cn, dict):
+                log_cb(
+                    f"[版本元数据] Chaldea 地址 {index}/"
+                    f"{len(CHALDEA_GAMETOP_URLS)} 获取成功，"
+                    f"耗时 {elapsed:.2f}s"
+                )
+
+                config_started = time.perf_counter()
+
                 try:
                     rr = requests.get(FGO_CONFIG_URL, timeout=TIMEOUT)
-                    m = re.search(r"FateGO_(\d+\.\d+\.\d+)_", rr.text) or \
-                        re.search(r'"latest_version"\s*:\s*"(\d+\.\d+\.\d+)"', rr.text)
+
+                    m = re.search(
+                        r"FateGO_(\d+\.\d+\.\d+)_",
+                        rr.text,
+                    ) or re.search(
+                        r'"latest_version"\s*:\s*"(\d+\.\d+\.\d+)"',
+                        rr.text,
+                    )
+
+                    config_elapsed = time.perf_counter() - config_started
+
                     if m:
                         cn["appVer"] = m.group(1)
-                except Exception:
-                    pass
+                        log_cb(
+                            f"[版本元数据] Bilibili 配置获取完成，"
+                            f"耗时 {config_elapsed:.2f}s，"
+                            f"appVer={m.group(1)}"
+                        )
+                    else:
+                        log_cb(
+                            f"[版本元数据] Bilibili 配置未提取到版本号，"
+                            f"耗时 {config_elapsed:.2f}s，"
+                            f"HTTP {rr.status_code}"
+                        )
+
+                except Exception as exc:
+                    config_elapsed = time.perf_counter() - config_started
+                    log_cb(
+                        f"[版本元数据] Bilibili 配置请求失败，"
+                        f"耗时 {config_elapsed:.2f}s，"
+                        f"{type(exc).__name__}: {exc}"
+                    )
+
                 return cn
+
+            log_cb(
+                f"[版本元数据] Chaldea 地址 {index}/"
+                f"{len(CHALDEA_GAMETOP_URLS)} "
+                f"未找到 CN 数据，耗时 {elapsed:.2f}s"
+            )
+
         except Exception as exc:
+            elapsed = time.perf_counter() - started
             last_exc = exc
+
+            log_cb(
+                f"[版本元数据] Chaldea 地址 {index}/"
+                f"{len(CHALDEA_GAMETOP_URLS)} 请求失败，"
+                f"耗时 {elapsed:.2f}s，"
+                f"{type(exc).__name__}: {exc}"
+            )
+
     raise FgoError(f"无法获取国服版本元数据: {last_exc}")
 
 
@@ -898,7 +955,7 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
              apple_num: int = 0, apple_min_ap: int = 0, log_cb=print) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """执行完整登录链, 返回 (toplogin 响应 payload, 苹果合成结果 apple_num=0 时为 None)。"""
     platform = PLATFORMS[platform_id]
-    cn = fetch_game_top()
+    cn = fetch_game_top(log_cb=log_cb)
     app_ver = str(cn.get("appVer") or "").strip()
     data_ver = int(cn.get("dataVer") or 0)
     unity_ver = str(cn.get("unityVer") or DEFAULT_UNITY)
