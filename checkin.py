@@ -173,9 +173,6 @@ def _uncached_item_ids(
     )
 
 
-def _log_inventory_diagnostic(message: str) -> None:
-    print(f"[库存诊断] {message}", file=sys.stderr, flush=True)
-
 
 def _get_friend_point(replaced: dict, updated: dict) -> int | None:
     """合并 tblUserGame，并返回最新可靠的 friendPoint；不读取 weekFriendPoint。"""
