@@ -192,8 +192,6 @@ def _format_apple(apple: dict[str, Any] | None) -> list[str]:
         if ap_before is not None and ap_after is not None:
             line += f"（AP {ap_before} → {ap_after}）"
 
-        if errors:
-            line += f"；后续未完成：{'；'.join(errors)}"
 
         return [line]
 
