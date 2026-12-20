@@ -156,6 +156,7 @@ jobs:
           PY
           
       
+
       - name: Send Qmsg notification
         if: ${{ always() && (failure() || github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && github.event.schedule == '5 17 * * *')) }}
         env:
@@ -164,6 +165,7 @@ jobs:
           RUN_NUMBER: ${{ github.run_number }}
           EVENT_NAME: ${{ github.event_name }}
           EVENT_SCHEDULE: ${{ github.event.schedule }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           python - <<'PY'
           import os
@@ -180,9 +182,10 @@ jobs:
           run_number = os.environ.get("RUN_NUMBER", "unknown")
           event = os.environ.get("EVENT_NAME", "")
           schedule = os.environ.get("EVENT_SCHEDULE", "")
+          run_url = os.environ.get("RUN_URL", "")
 
           if status == "success":
-              title = "FGO 每日定时签到完成"
+              title = "FGO 每日定时任务完成"
               mark = "成功"
           else:
               title = "FGO 自动任务执行失败"
@@ -198,23 +201,20 @@ jobs:
               trigger = event or "未知"
 
           report_path = pathlib.Path("notification_report.txt")
-          log_path = pathlib.Path("checkin.log")
 
-          if report_path.exists():
-              log = report_path.read_text(
+          if report_path.is_file():
+              report = report_path.read_text(
                   encoding="utf-8",
                   errors="replace",
-              )
-          elif log_path.exists():
-              log = log_path.read_text(
-                  encoding="utf-8",
-                  errors="replace",
-              )
-              log = log[-1000:]
+              ).strip()
+              if not report:
+                  report = "通知摘要文件为空，请查看 GitHub Actions 运行日志。"
           else:
-              log = "没有找到签到报告或日志文件。"
+              report = "未能生成任务结果摘要，请查看 GitHub Actions 运行日志。"
 
-          now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+          now = datetime.now(timezone.utc).strftime(
+              "%Y-%m-%d %H:%M:%S UTC"
+          )
 
           msg = (
               f"【{title}】\n"
@@ -222,7 +222,8 @@ jobs:
               f"触发方式：{trigger}\n"
               f"运行编号：#{run_number}\n"
               f"通知时间：{now}\n\n"
-              f"任务执行报告：\n{log}"
+              f"{report}\n\n"
+              f"运行详情：{run_url}"
           )
 
           msg = msg[:1800]

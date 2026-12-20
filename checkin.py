@@ -44,6 +44,17 @@ def log_cb(msg: str) -> None:
     """传给 fgo_cn 的日志回调。"""
     log(msg)
 
+def _write_failure_report() -> None:
+    """任务提前失败时，仍生成只包含失败原因的通知报告。"""
+    try:
+        write_report(
+            summary="",
+            log_messages=_LOG_MESSAGES,
+            apple=None,
+            elapsed=time.time() - _START,
+        )
+    except Exception as exc:
+        log(f"失败通知报告生成失败: {type(exc).__name__}: {exc}")
 
 def load_auth() -> tuple[dict, bool]:
     """返回 (auth, from_env)。"""
@@ -161,9 +172,6 @@ def _uncached_item_ids(
         ),
     )
 
-
-def _log_inventory_diagnostic(message: str) -> None:
-    print(f"[库存诊断] {message}", file=sys.stderr, flush=True)
 
 
 def _get_friend_point(replaced: dict, updated: dict) -> int | None:
@@ -389,6 +397,7 @@ def main() -> int:
         auth, from_env = load_auth()
     except FileNotFoundError:
         log(f"找不到 {AUTH_FILE} 且未设置 FGO_AUTH_JSON, 请先运行  python login_qr.py  扫码登录")
+        _write_failure_report()
         return 1
 
     try:
@@ -413,6 +422,7 @@ def main() -> int:
 
     if remaining <= 60:
         log("B站 access_token 已过期, 请重新运行  python login_qr.py  扫码")
+        _write_failure_report()
         return 1
 
     if remaining < REFRESH_THRESHOLD and auth.get("refresh_token"):
@@ -442,9 +452,11 @@ def main() -> int:
         )
     except fgo_cn.FgoError as exc:
         log(f"签到失败: {exc}")
+        _write_failure_report()
         return 1
     except Exception as exc:
         log(f"网络或解析错误: {type(exc).__name__}: {exc}")
+        _write_failure_report()
         return 1
     finally:
         if changed:

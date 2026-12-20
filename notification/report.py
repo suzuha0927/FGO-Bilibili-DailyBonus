@@ -1,5 +1,9 @@
+
 # -*- coding: utf-8 -*-
-"""FGO 每日任务通知报告生成。"""
+"""FGO 每日任务通知报告生成。
+
+通知只呈现最终执行结果；完整过程日志仍由 checkin.py 输出到 GitHub Actions。
+"""
 
 import re
 from pathlib import Path
@@ -9,97 +13,226 @@ from typing import Any
 REPORT_FILE = Path("notification_report.txt")
 MAX_REPORT_CHARS = 1450
 
+RESOURCE_DISPLAY_NAMES = {
+    "呼符": "呼符",
+    "圣晶片": "圣晶片",
+    "金苹果": "黄金果实（金苹果）",
+    "银苹果": "白银果实（银苹果）",
+    "蓝苹果": "青铜果实（蓝苹果）",
+    "蓝苹果树苗": "青铜树苗（蓝苹果树苗）",
+    "白方块": "纯净棱镜（白方块）",
+    "圣杯": "圣杯",
+    "友情点": "友情点",
+} 
 
-# 只允许明确的任务结果进入报告。
-# 不允许通过宽泛关键词匹配调试日志。
-TASK_PREFIXES = (
-    "礼物盒发现 ",
-    "礼物领取成功:",
-    "礼物领取结束:",
-    "礼物领取跳过:",
-    "礼物盒为空",
-    "友情池免费状态:",
-    "免费友情十连成功",
-    "免费友情十连跳过",
-    "免费友情十连获得：",
-    "开始活动免费召唤：",
-    "活动召唤成功：",
-    "活动召唤获得：",
-    "活动召唤失败：",
-    "活动免费召唤停止：",
-    "剧情召唤成功：",
-    "剧情召唤失败：",
-    "商店购买成功：",
-    "商店购买失败：",
-    "[跳过] 限时",
-)
+def _format_login_summary(summary: str) -> list[str]:
+    """提取账号摘要、资源库存和实际签到奖励。"""
+    selected = []
+    include_reward_items = False
+    include_resource_inventory = False
 
-LIMITED_GACHA_SKIP_PATTERN = re.compile(
-    r"\[跳过\] 限时.+：本周期已使用(?:（\d{4}-\d{2}-\d{2}）)?"
-)
+    for raw_line in str(summary or "").splitlines():
+        line = raw_line.rstrip()
+        stripped = line.strip()
+
+        if not stripped:
+            include_reward_items = False
+            include_resource_inventory = False
+            continue
+
+        if stripped == "资源库存：":
+            selected.append(stripped)
+            include_resource_inventory = True
+            include_reward_items = False
+            continue
+
+        if include_resource_inventory:
+            if line[:1].isspace():
+                if "：" in stripped:
+                    label, value = stripped.split("：", 1)
+                    display_name = RESOURCE_DISPLAY_NAMES.get(label, label)
+                    selected.append(f"{display_name}：{value}")
+                else:
+                    selected.append(stripped)
+                continue
+            include_resource_inventory = False
+
+        if stripped.startswith((
+            "御主：",
+            "好友 ID：",
+            "圣晶石：",
+            "QP：",
+            "魔力棱镜：",
+            "当前 AP：",
+            "连续登录：",
+            "签到奖励：",
+            "活动奖励：",
+        )):
+            selected.append(stripped)
+            include_reward_items = stripped.startswith(("签到奖励：", "活动奖励："))
+            continue
+
+        if include_reward_items and line[:1].isspace() and stripped.startswith("-"):
+            selected.append(stripped)
+            continue
+
+        include_reward_items = False
+
+    return selected
+
+
+def _collect_gift_results(log_messages: list[str]) -> list[str]:
+    results = []
+
+    for raw in log_messages:
+        message = str(raw).strip()
+
+        if message.startswith("礼物领取成功:"):
+            result = message.split(":", 1)[1].strip()
+            if result and result not in results:
+                results.append(result)
+            continue
+
+        match = re.match(
+            r"礼物\s+\d+\s+(领取失败|请求失败|领取结果未知):\s*(.+)",
+            message,
+        )
+        if match:
+            label, reason = match.groups()
+            result = f"{label}：{reason}"
+            if result not in results:
+                results.append(result)
+
+    return results
+
+
+def _collect_friend_gacha_results(log_messages: list[str]) -> list[str]:
+    results = []
+    pending_success = None
+
+    for raw in log_messages:
+        message = str(raw).strip()
+
+        if message.startswith("免费友情十连成功:"):
+            pending_success = "常驻友情池免费十连"
+            continue
+
+        if message.startswith("免费友情十连获得："):
+            obtained = message.split("：", 1)[1].strip()
+            result = f"{pending_success or '常驻友情池免费十连'}：{obtained}"
+            if result not in results:
+                results.append(result)
+            pending_success = None
+
+    if pending_success:
+        results.append(f"{pending_success}：召唤成功，结果未能解析")
+
+    return results
+
+
+def _collect_event_gacha_results(log_messages: list[str]) -> list[str]:
+    results = []
+    pending_success = None
+
+    for raw in log_messages:
+        message = str(raw).strip()
+
+        if message.startswith("活动召唤成功："):
+            if pending_success:
+                results.append(pending_success)
+            pending_success = message[len("活动召唤成功："):].strip()
+            continue
+
+        if message.startswith("活动召唤获得："):
+            obtained = message.split("：", 1)[1].strip()
+            if pending_success:
+                result = f"{pending_success}，获得{obtained}"
+            else:
+                result = f"活动召唤获得：{obtained}"
+            if result not in results:
+                results.append(result)
+            pending_success = None
+            continue
+
+        failure_prefixes = (
+            "活动召唤失败：",
+            "活动召唤请求异常：",
+            "活动召唤响应异常：",
+            "活动召唤已返回结果，但缺少新 usk：",
+            "活动免费召唤停止：",
+        )
+        if message.startswith(failure_prefixes):
+            if pending_success:
+                results.append(pending_success)
+                pending_success = None
+            if message not in results:
+                results.append(message)
+
+    if pending_success:
+        results.append(pending_success)
+
+    return results
+
+
+def _collect_signin_failures(log_messages: list[str]) -> list[str]:
+    results = []
+
+    for raw in log_messages:
+        message = str(raw).strip()
+
+        if message.startswith("签到失败:"):
+            result = "签到失败：" + message.split(":", 1)[1].strip()
+        elif message.startswith("网络或解析错误:"):
+            result = "登录请求失败：" + message.split(":", 1)[1].strip()
+        elif message.startswith("B站 access_token 已过期"):
+            result = "登录失败：B站 access_token 已过期，请重新扫码登录"
+        elif message.startswith("找不到 auth.json"):
+            result = "登录失败：未找到登录凭据，请先扫码登录"
+        else:
+            continue
+
+        if result not in results:
+            results.append(result)
+
+    return results
+
+
+def _collect_shop_results(log_messages: list[str]) -> list[str]:
+    results = []
+    prefixes = ("商店购买成功：", "商店购买失败：")
+
+    for raw in log_messages:
+        message = str(raw).strip()
+        if message.startswith(prefixes) and message not in results:
+            results.append(message)
+
+    return results
 
 
 def _format_apple(apple: dict[str, Any] | None) -> list[str]:
-    if apple is None:
-        return ["苹果合成：未启用"]
+    """只显示实际合成结果；未达阈值等正常跳过不进入通知。"""
+    if not isinstance(apple, dict):
+        return []
 
     converted = int(apple.get("converted") or 0)
-    ap_before = apple.get("ap_before")
-    ap_after = apple.get("ap_after")
-    errors = apple.get("errors") or []
+    errors = [str(item) for item in (apple.get("errors") or [])]
 
     if converted > 0:
-        line = f"苹果合成：成功 {converted} 个"
+        name = "青铜果实"
+        line = f"{name} ×{converted}"
 
+        ap_before = apple.get("ap_before")
+        ap_after = apple.get("ap_after")
         if ap_before is not None and ap_after is not None:
             line += f"（AP {ap_before} → {ap_after}）"
 
-        if errors:
-            line += f"\n  后续停止原因：{'; '.join(map(str, errors))}"
 
         return [line]
 
-    if errors:
-        reason = "; ".join(map(str, errors))
+    if errors and not any("未达合成阈值" in error for error in errors):
+        return [f"合成失败：{'；'.join(errors)}"]
 
-        if "未达合成阈值" in reason:
-            return [f"苹果合成：跳过（{reason}）"]
-
-        return [f"苹果合成：未完成（{reason}）"]
-
-    return ["苹果合成：未执行或无合成需求"]
-
-
-def _collect_task_results(log_messages: list[str]) -> list[str]:
-    """只收集明确的任务结果，排除请求参数、Atlas诊断等调试日志。"""
-    result = []
-
-    for message in log_messages:
-        message = str(message).strip()
-
-        if not message:
-            continue
-
-        if message.startswith("[Atlas核对]"):
-            continue
-
-        if message.startswith("活动召唤请求参数"):
-            continue
-
-        if message.startswith("友情池免费状态:"):
-            result.append(message)
-            continue
-
-        if message.startswith("[跳过] 限时"):
-            if LIMITED_GACHA_SKIP_PATTERN.fullmatch(message):
-                result.append(message)
-            continue
-
-        if message.startswith(TASK_PREFIXES):
-            if message not in result:
-                result.append(message)
-
-    return result
+    return []
 
 
 def build_report(
@@ -108,56 +241,49 @@ def build_report(
     apple: dict[str, Any] | None,
     elapsed: float,
 ) -> str:
-    """生成结构化每日运行报告。
+    """生成只包含最终结果的通知；elapsed 保留参数兼容现有调用。"""
+    del elapsed
 
-    >>> report = build_report(
-    ...     summary="",
-    ...     log_messages=[
-    ...         "[Atlas核对] ID=123：调试日志",
-    ...         "活动召唤请求参数: {'gachaId': 456}",
-    ...         "[跳过] 限时召唤卡池：本周期已使用（2026-12-18）",
-    ...         "[跳过] 限时召唤卡池：其他调试信息",
-    ...         "活动召唤成功：限时卡池，免费十连",
-    ...         "礼物领取成功: 英灵结晶·明星之芙芙 ×1",
-    ...     ],
-    ...     apple=None,
-    ...     elapsed=1,
-    ... )
-    >>> task_lines = [
-    ...     line for line in report.splitlines()
-    ...     if line.startswith(("[跳过] 限时", "活动召唤成功", "礼物领取成功"))
-    ... ]
-    >>> task_lines
-    ['[跳过] 限时召唤卡池：本周期已使用（2026-12-18）', '活动召唤成功：限时卡池，免费十连', '礼物领取成功: 英灵结晶·明星之芙芙 ×1']
-    >>> "[Atlas核对]" in report, "活动召唤请求参数" in report
-    (False, False)
-    """
+    sections = []
 
-    lines = [
-        "【FGO 每日任务报告】",
-        "",
-        "一、本次任务结果",
-    ]
+    login_lines = _format_login_summary(summary)
+    login_lines.extend(_collect_signin_failures(log_messages))
+    if login_lines:
+        sections.append(("登录签到", login_lines))
 
-    task_results = _collect_task_results(log_messages)
+    gift_results = _collect_gift_results(log_messages)
+    if gift_results:
+        sections.append(("礼物领取", gift_results))
 
-    if task_results:
-        lines.extend(task_results)
+    friend_results = _collect_friend_gacha_results(log_messages)
+    if friend_results:
+        sections.append(("友情召唤", friend_results))
+
+    event_results = _collect_event_gacha_results(log_messages)
+    if event_results:
+        sections.append(("活动召唤", event_results))
+
+    shop_results = _collect_shop_results(log_messages)
+    if shop_results:
+        sections.append(("商店兑换", shop_results))
+
+    apple_results = _format_apple(apple)
+    if apple_results:
+        sections.append(("AP 苹果合成", apple_results))
+
+    lines = ["【FGO 每日任务结果】"]
+
+    if not sections:
+        lines.append("本次没有可通知的任务结果。")
     else:
-        lines.append("本次没有记录到明确的礼物或召唤结果。")
-
-    lines.extend([
-        "",
-        "二、AP 与苹果合成",
-        *_format_apple(apple),
-        "",
-        f"本次运行耗时：{elapsed:.1f} 秒",
-    ])
+        for title, results in sections:
+            lines.extend(["", f"【{title}】"])
+            lines.extend(results)
 
     content = "\n".join(lines).strip()
 
     if len(content) > MAX_REPORT_CHARS:
-        suffix = "\n……（报告过长，后续内容省略）"
+        suffix = "\n……（通知内容过长，后续结果省略）"
         content = content[:MAX_REPORT_CHARS - len(suffix)] + suffix
 
     return content + "\n"
@@ -169,8 +295,7 @@ def write_report(
     apple: dict[str, Any] | None,
     elapsed: float,
 ) -> None:
-    """原子写入报告，避免产生半截文件。"""
-
+    """原子写入通知报告，避免产生半截文件。"""
     content = build_report(
         summary=summary,
         log_messages=log_messages,
