@@ -13,11 +13,23 @@ from typing import Any
 REPORT_FILE = Path("notification_report.txt")
 MAX_REPORT_CHARS = 1450
 
+RESOURCE_DISPLAY_NAMES = {
+    "呼符": "呼符",
+    "圣晶片": "圣晶片",
+    "金苹果": "黄金果实（金苹果）",
+    "银苹果": "白银果实（银苹果）",
+    "蓝苹果": "青铜果实（蓝苹果）",
+    "蓝苹果树苗": "青铜树苗（蓝苹果树苗）",
+    "白方块": "纯净棱镜（白方块）",
+    "圣杯": "圣杯",
+    "友情点": "友情点",
+} 
 
 def _format_login_summary(summary: str) -> list[str]:
-    """只从 TopLogin 摘要中提取账号身份、登录天数和实际签到奖励。"""
+    """提取账号摘要、资源库存和实际签到奖励。"""
     selected = []
     include_reward_items = False
+    include_resource_inventory = False
 
     for raw_line in str(summary or "").splitlines():
         line = raw_line.rstrip()
@@ -25,11 +37,30 @@ def _format_login_summary(summary: str) -> list[str]:
 
         if not stripped:
             include_reward_items = False
+            include_resource_inventory = False
             continue
+
+        if stripped == "资源库存：":
+            selected.append(stripped)
+            include_resource_inventory = True
+            include_reward_items = False
+            continue
+
+        if include_resource_inventory:
+            if line[:1].isspace() and "：" in stripped:
+                label, value = stripped.split("：", 1)
+                display_name = RESOURCE_DISPLAY_NAMES.get(label, label)
+                selected.append(f"{display_name}：{value}")
+                continue
+            include_resource_inventory = False
 
         if stripped.startswith((
             "御主：",
             "好友 ID：",
+            "圣晶石：",
+            "QP：",
+            "魔力棱镜：",
+            "当前 AP：",
             "连续登录：",
             "签到奖励：",
             "活动奖励：",
