@@ -169,6 +169,7 @@ jobs:
         run: |
           python - <<'PY'
           import os
+          import json
           import pathlib
           import urllib.parse
           import urllib.request
@@ -226,7 +227,6 @@ jobs:
               f"运行编号：#{run_number}\n"
               f"通知时间：{now}\n\n"
               f"{report}\n\n"
-              f"运行详情：{run_url}"
           )
 
           msg = msg[:1800]
@@ -241,6 +241,17 @@ jobs:
               method="POST"
           )
 
-          with urllib.request.urlopen(req, timeout=20) as response:
-              print("Qmsg 通知发送成功，HTTP", response.status)
+with urllib.request.urlopen(req, timeout=20) as response:
+    body = response.read().decode("utf-8", errors="replace")
+    print("Qmsg HTTP 状态：", response.status)
+    print("Qmsg 返回内容：", body)
+
+    result = json.loads(body)
+
+    if result.get("success") is not True:
+        raise RuntimeError(
+            f"Qmsg 推送失败：{result.get('message', '未知错误')}"
+        )
+
+    print("Qmsg 消息已提交，消息 ID：", result.get("data"))
           PY
