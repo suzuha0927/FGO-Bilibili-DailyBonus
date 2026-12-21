@@ -109,17 +109,19 @@ jobs:
           else:
               trigger = event or "未知"
 
-          log_path = pathlib.Path("checkin.log")
-          if log_path.exists():
-              log = log_path.read_text(
+          report_path = pathlib.Path("notification_report.txt")
+          if report_path.is_file():
+              report = report_path.read_text(
                   encoding="utf-8",
                   errors="replace"
-              )
-              log = log[-1250:]
-              log = log.replace("```", "'''")
+              ).strip()
+              if not report:
+                  report = "通知摘要文件为空，请查看 GitHub Actions 运行日志。"
           else:
-              log = "没有找到签到日志文件。"
+              report = "未能生成任务结果摘要，请查看 GitHub Actions 运行日志。"
 
+          report = report.replace("```", "'''")
+          
           now = datetime.now(timezone.utc).strftime(
               "%Y-%m-%d %H:%M:%S UTC"
           )
@@ -131,8 +133,8 @@ jobs:
               f"运行编号：#{run_number}\n"
               f"通知时间：{now}\n"
               f"运行详情：{run_url}\n\n"
-              f"**签到日志摘要**\n"
-              f"```text\n{log}\n```"
+              f"**任务结果摘要**\n"
+              f"```text\n{report}\n```"
           )
 
           content = content[:1950]
