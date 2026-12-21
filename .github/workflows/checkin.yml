@@ -68,7 +68,7 @@ jobs:
           FGO_UPDATE_PAT: ${{ secrets.FGO_UPDATE_PAT }}
 
       - name: Send Discord notification
-        if: false
+        if: ${{ always() && (failure() || github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && github.event.schedule == '5 17 * * *')) }}
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           JOB_STATUS: ${{ job.status }}
@@ -158,7 +158,7 @@ jobs:
       
 
       - name: Send Qmsg notification
-        if: ${{ always() && (failure() || github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && github.event.schedule == '5 17 * * *')) }}
+        if: false
         env:
           QMSG_KEY: ${{ secrets.QMSG_KEY }}
           JOB_STATUS: ${{ job.status }}
