@@ -93,13 +93,6 @@ jobs:
           event = os.environ.get("EVENT_NAME", "")
           schedule = os.environ.get("EVENT_SCHEDULE", "")
 
-          if status == "success":
-              title = "FGO 每日定时签到完成"
-              mark = "成功"
-          else:
-              title = "FGO 自动任务执行失败"
-              mark = "失败"
-
           if event == "schedule" and schedule == "5 17 * * *":
               trigger = "每日定时签到"
           elif event == "schedule":
@@ -121,7 +114,16 @@ jobs:
               report = "未能生成任务结果摘要，请查看 GitHub Actions 运行日志。"
 
           report = report.replace("```", "'''")
-          
+
+          if "【服务器维护】" in report:
+              title = "FGO 服务器维护，本次签到跳过"
+              mark = "维护跳过"
+          elif status == "success":
+              title = "FGO 每日定时任务完成"
+              mark = "成功"
+          else:
+              title = "FGO 自动任务执行失败"
+              mark = "失败"
           now = datetime.now(timezone.utc).strftime(
               "%Y-%m-%d %H:%M:%S UTC"
           )
