@@ -336,7 +336,7 @@ def summarize(payload: dict, diagnostic_cb=None) -> str:
 
         if seq_login_day in SEVEN_DAY_LOGIN_REWARDS:
             lines.append(f"本次签到周期：第{seq_login_day}天")
-            lines.append("今日规则奖励：")
+            lines.append("本次规则奖励：")
             lines.extend(
                 f"  - {item}"
                 for item in SEVEN_DAY_LOGIN_REWARDS[seq_login_day]
