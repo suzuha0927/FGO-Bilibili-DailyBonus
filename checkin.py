@@ -56,8 +56,8 @@ def _write_failure_report() -> None:
     except Exception as exc:
         log(f"失败通知报告生成失败: {type(exc).__name__}: {exc}")
 
-def _write_maintenance_report(message: str) -> None:
-    """服务器维护时生成独立的通知报告。"""
+def _write_maintenance_report(message: str) -> bool:
+    """服务器维护时生成独立的通知报告；返回是否写入成功。"""
 
     content = (
         "【FGO 每日任务结果】\n\n"
@@ -71,6 +71,9 @@ def _write_maintenance_report(message: str) -> None:
             f.write(content)
     except Exception as exc:
         log(f"维护通知报告生成失败: {type(exc).__name__}: {exc}")
+        return False
+
+    return True
 
 def load_auth() -> tuple[dict, bool]:
     """返回 (auth, from_env)。"""
@@ -468,7 +471,9 @@ def main() -> int:
         )
     except fgo_cn.FgoMaintenanceError as exc:
         log(f"服务器维护中，本次签到跳过：{exc}")
-        _write_maintenance_report(str(exc))
+        if not _write_maintenance_report(str(exc)):
+            log("维护通知报告未能生成，本次任务标记为失败。")
+            return 1
         return 0
 
     except fgo_cn.FgoError as exc:
