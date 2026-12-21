@@ -324,33 +324,33 @@ def summarize(payload: dict, diagnostic_cb=None) -> str:
             lines.append("当前 AP：暂时无法解析")
 
         if user_login:
-        lines.append(
-            f"连续登录：{user_login.get('seqLoginCount', '?')} 天 / "
-            f"累计登录：{user_login.get('totalLoginCount', '?')} 天"
-        )
-
-        try:
-            seq_login_day = int(user_login.get("seqLoginCount"))
-        except (TypeError, ValueError):
-            seq_login_day = 0
-
-        if seq_login_day in SEVEN_DAY_LOGIN_REWARDS:
-            lines.append(f"本次签到周期：第{seq_login_day}天")
-            lines.append("本次规则奖励：")
-            lines.extend(
-                f"  - {item}"
-                for item in SEVEN_DAY_LOGIN_REWARDS[seq_login_day]
-            )
-            lines.append("七日签到规则：")
-            lines.extend(
-                f"  {rule}"
-                for rule in SEVEN_DAY_LOGIN_RULES
-            )
-        else:
             lines.append(
-                "本次签到周期：无法确认"
-                f"（seqLoginCount={user_login.get('seqLoginCount', '?')}）"
+                f"连续登录：{user_login.get('seqLoginCount', '?')} 天 / "
+                f"累计登录：{user_login.get('totalLoginCount', '?')} 天"
             )
+
+            try:
+                seq_login_day = int(user_login.get("seqLoginCount"))
+            except (TypeError, ValueError):
+                seq_login_day = 0
+
+            if seq_login_day in SEVEN_DAY_LOGIN_REWARDS:
+                lines.append(f"本次签到周期：第{seq_login_day}天")
+                lines.append("本次规则奖励：")
+                lines.extend(
+                    f"  - {item}"
+                    for item in SEVEN_DAY_LOGIN_REWARDS[seq_login_day]
+                )
+                lines.append("七日签到规则：")
+                lines.extend(
+                    f"  {rule}"
+                    for rule in SEVEN_DAY_LOGIN_RULES
+                )
+            else:
+                lines.append(
+                    "本次签到周期：无法确认"
+                    f"（seqLoginCount={user_login.get('seqLoginCount', '?')}）"
+                )
 
     replaced_items = replaced.get("userItem")
     updated_items = updated.get("userItem")
@@ -440,7 +440,7 @@ def summarize(payload: dict, diagnostic_cb=None) -> str:
 
         success = resp.get("success") or {}
 
-            for key, title in (
+        for key, title in (
             ("seqLoginBonus", "本次实际领取"),
             ("campaignbonus", "活动奖励"),
         ):
