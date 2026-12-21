@@ -54,7 +54,7 @@ def _format_login_summary(summary: str) -> list[str]:
         )):
             selected.append(stripped)
             include_detail = stripped.startswith((
-                "今日规则奖励：",
+                "本次规则奖励：",
                 "七日签到规则：",
                 "本次实际领取：",
                 "活动奖励：",
