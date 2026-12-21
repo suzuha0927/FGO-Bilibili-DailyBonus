@@ -1,0 +1,75 @@
+
+name: Test Discord Webhook
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-webhook:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check existing Discord webhook
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: |
+          python - <<'PY'
+          import os
+          import json
+          import urllib.request
+          import urllib.error
+          import urllib.parse
+
+          webhook = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
+
+          if not webhook:
+              raise SystemExit("结果：DISCORD_WEBHOOK_URL 未配置或为空")
+
+          parsed = urllib.parse.urlparse(webhook)
+          parts = parsed.path.strip("/").split("/")
+
+          if (
+              parsed.scheme != "https"
+              or parsed.hostname not in ("discord.com", "discordapp.com")
+              or len(parts) != 3
+              or parts[0] != "api"
+              or parts[1] != "webhooks"
+          ):
+              raise SystemExit("结果：Secret 不是预期格式的 Discord Webhook URL")
+
+          print("URL 格式检查：通过")
+          print("开始执行只读 GET 请求……")
+
+          request = urllib.request.Request(
+              webhook,
+              headers={"User-Agent": "FGO-Webhook-Diagnostic/1.0"},
+              method="GET"
+          )
+
+          try:
+              with urllib.request.urlopen(request, timeout=20) as response:
+                  data = json.loads(response.read().decode("utf-8"))
+                  print("HTTP 状态：", response.status)
+                  print("Webhook ID：", data.get("id", "未返回"))
+                  print("Webhook 名称：", data.get("name", "未返回"))
+                  print("所属频道 ID：", data.get("channel_id", "未返回"))
+                  print("只读验证：成功")
+
+          except urllib.error.HTTPError as e:
+              print("HTTP 状态：", e.code)
+              body = e.read().decode("utf-8", errors="replace")
+              try:
+                  error = json.loads(body)
+                  print("Discord 错误代码：", error.get("code", "未返回"))
+                  print("Discord 错误信息：", error.get("message", "未返回"))
+              except Exception:
+                  print("错误响应不是可解析的 JSON")
+              raise SystemExit(1)
+
+          except Exception as e:
+              print("请求异常类型：", type(e).__name__)
+              print("请求异常信息：", str(e))
+              raise SystemExit(1)
+          PY
