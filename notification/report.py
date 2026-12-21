@@ -182,10 +182,10 @@ def _format_login_summary(
 
     # 登录统计独立于七日签到周期，固定放在资料模块最后。
     if "连续登录" in values:
-        match = re.match(
-            r"\\s*(.*?)\\s*/\\s*累计登录：\\s*(.*)",
-            values["连续登录"],
-        )
+    match = re.match(
+        r"\s*(.*?)\s*/\s*累计登录：\s*(.*)",
+        values["连续登录"],
+    )
 
         if match:
             master_lines.append(
@@ -305,6 +305,7 @@ def _collect_event_gacha_results(
     log_messages: list[str],
 ) -> list[str]:
     results = []
+    skipped_results = []
     pending_success = None
     due_count = None
 
@@ -312,10 +313,14 @@ def _collect_event_gacha_results(
         message = str(raw).strip()
 
         if message.startswith("[跳过] "):
-            results.append("跳过：" + message[len("[跳过] "):])
+            skipped_results.append(
+                "跳过：" + message[len("[跳过] "):]
+            )
 
         elif message.startswith("[待执行] "):
-            results.append("待执行：" + message[len("[待执行] "):])
+            results.append(
+                "待执行：" + message[len("[待执行] "):]
+            )
 
         elif message.startswith("本次待执行活动免费召唤："):
             match = re.search(r"：(\d+) 个", message)
@@ -345,11 +350,18 @@ def _collect_event_gacha_results(
         )):
             results.append("异常或停止：" + message)
 
-    if due_count == 0 and not results:
-        results.append("已检查，没有需要执行的活动免费召唤")
-
     if pending_success:
         results.append("召唤请求成功，但未解析到召唤结果")
+
+    # 本周期没有待执行召唤时，统一显示检查结果。
+    if due_count == 0 and not results:
+        return ["已检查，没有需要执行的活动免费召唤"]
+
+    # 有待执行任务或异常时，保留具体卡池跳过记录。
+    results = skipped_results + results
+
+    if due_count is None and not results:
+        results.append("未能确认活动免费召唤检查结果")
 
     return list(dict.fromkeys(results))
 
@@ -528,13 +540,13 @@ def build_report(
             )):
                 lines.append(message)
 
-    content = "\\n".join(lines).strip()
+    content = "\n".join(lines).strip()
 
     if len(content) > MAX_REPORT_CHARS:
-        suffix = "\\n……（详细过程请查看 GitHub Actions 日志）"
+        suffix = "\n……（详细过程请查看 GitHub Actions 日志）"
         content = content[:MAX_REPORT_CHARS - len(suffix)] + suffix
 
-    return content + "\\n"
+    return content + "\n"
 
 
 def write_report(
