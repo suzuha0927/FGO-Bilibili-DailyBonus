@@ -25,11 +25,11 @@ RESOURCE_DISPLAY_NAMES = {
     "友情点": "友情点",
 } 
 
+
 def _format_login_summary(summary: str) -> list[str]:
-    """提取账号摘要、资源库存和实际签到奖励。"""
+    """提取必要的账号摘要和实际签到奖励，不发送好友 ID 与资源库存。"""
     selected = []
     include_reward_items = False
-    include_resource_inventory = False
 
     for raw_line in str(summary or "").splitlines():
         line = raw_line.rstrip()
@@ -37,29 +37,10 @@ def _format_login_summary(summary: str) -> list[str]:
 
         if not stripped:
             include_reward_items = False
-            include_resource_inventory = False
             continue
-
-        if stripped == "资源库存：":
-            selected.append(stripped)
-            include_resource_inventory = True
-            include_reward_items = False
-            continue
-
-        if include_resource_inventory:
-            if line[:1].isspace():
-                if "：" in stripped:
-                    label, value = stripped.split("：", 1)
-                    display_name = RESOURCE_DISPLAY_NAMES.get(label, label)
-                    selected.append(f"{display_name}：{value}")
-                else:
-                    selected.append(stripped)
-                continue
-            include_resource_inventory = False
 
         if stripped.startswith((
             "御主：",
-            "好友 ID：",
             "圣晶石：",
             "QP：",
             "魔力棱镜：",
@@ -79,6 +60,7 @@ def _format_login_summary(summary: str) -> list[str]:
         include_reward_items = False
 
     return selected
+
 
 
 def _collect_gift_results(log_messages: list[str]) -> list[str]:
