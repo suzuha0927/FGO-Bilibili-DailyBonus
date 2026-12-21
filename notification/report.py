@@ -182,10 +182,10 @@ def _format_login_summary(
 
     # 登录统计独立于七日签到周期，固定放在资料模块最后。
     if "连续登录" in values:
-    match = re.match(
-        r"\s*(.*?)\s*/\s*累计登录：\s*(.*)",
-        values["连续登录"],
-    )
+        match = re.match(
+            r"\s*(.*?)\s*/\s*累计登录：\s*(.*)",
+            values["连续登录"],
+        )
 
         if match:
             master_lines.append(
