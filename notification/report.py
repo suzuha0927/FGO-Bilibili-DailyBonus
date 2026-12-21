@@ -33,8 +33,10 @@ def _has_log(log_messages: list[str], *prefixes: str) -> bool:
     )
 
 
-def _format_login_summary(summary: str) -> list[str]:
-    """压缩御主资料和指定资源库存，保留签到奖励明细。"""
+def _format_login_summary(
+    summary: str,
+) -> tuple[list[str], list[str]]:
+    """分别格式化七日签到信息和御主资料/资源库存。"""
     values = {}
     inventory = {}
     rewards = []
@@ -56,7 +58,7 @@ def _format_login_summary(summary: str) -> list[str]:
             current_section = "rewards"
             continue
 
-        if line.startswith("本次实际领取：") or line.startswith("活动奖励："):
+        if line.startswith(("本次实际领取：", "活动奖励：")):
             current_section = "actual"
             continue
 
@@ -99,54 +101,105 @@ def _format_login_summary(summary: str) -> list[str]:
             key, _, value = line.partition("：")
             values[key] = value
 
-    lines = []
+    # 第一部分：登录签到、七日签到周期和今日规则奖励。
+    login_lines = []
+
+    cycle = values.get("本次签到周期", "")
+
+    if cycle.startswith("第"):
+        login_lines.append(f"七日签到：{cycle}")
+    elif cycle:
+        login_lines.append(f"七日签到：{cycle}")
+    else:
+        login_lines.append("七日签到：未获取")
+
+    if rewards:
+        login_lines.append(
+            "今日规则奖励：" + "；".join(rewards)
+        )
+    elif cycle.startswith("第"):
+        login_lines.append("今日规则奖励：未能从签到数据中解析")
+    else:
+        login_lines.append("今日规则奖励：无法确认")
+
+    if actual_rewards:
+        login_lines.append(
+            "实际领取：" + "；".join(actual_rewards)
+        )
+
+    login_lines.extend(rules)
+
+    # 第二部分：御主资料和指定资源库存。
+    master_lines = []
 
     if "御主" in values:
-        lines.append(values["御主"])
+        master_lines.append(values["御主"])
+    else:
+        master_lines.append("御主资料：未获取")
 
     if "圣晶石" in values or "QP" in values:
         parts = []
+
         if "圣晶石" in values:
             parts.append(f"圣晶石 {values['圣晶石']}")
+
         if "QP" in values:
             parts.append(f"QP {values['QP']}")
-        lines.append("｜".join(parts))
+
+        master_lines.append("｜".join(parts))
 
     if "魔力棱镜" in values:
-        lines.append(f"魔力棱镜 {values['魔力棱镜']}")
+        mana, separator, rare = values["魔力棱镜"].partition(
+            " / 稀有魔力棱镜："
+        )
 
-    if "当前 AP" in values or "连续登录" in values:
-        parts = []
-        if "当前 AP" in values:
-            parts.append(f"AP {values['当前 AP']}")
-        if "连续登录" in values:
-            parts.append(f"连续登录 {values['连续登录']}")
-        lines.append("｜".join(parts))
+        parts = [f"魔力棱镜 {mana}"]
 
-    if inventory:
-        resource_names = list(RESOURCE_DISPLAY_NAMES)
-        ordered = [
-            f"{RESOURCE_DISPLAY_NAMES[name]} {inventory[name]}"
-            for name in resource_names
-            if name in inventory
-        ]
+        if separator:
+            parts.append(f"稀有魔力棱镜 {rare}")
 
-        if ordered:
-            lines.append("资源：" + "｜".join(ordered))
+        master_lines.append("｜".join(parts))
 
-    if rewards:
-        lines.append("今日规则奖励：" + "；".join(rewards))
+    if "当前 AP" in values:
+        master_lines.append(f"AP {values['当前 AP']}")
 
-    if actual_rewards:
-        lines.append("实际领取：" + "；".join(actual_rewards))
+    resource_names = list(RESOURCE_DISPLAY_NAMES)
 
-    if rules:
-        lines.extend(rules)
+    ordered = [
+        f"{RESOURCE_DISPLAY_NAMES[name]} {inventory[name]}"
+        for name in resource_names
+        if name in inventory
+    ]
 
-    if not lines:
-        lines.append("未能获取御主资料或资源库存。")
+    if ordered:
+        # 分成两行，避免资源库存全部挤在同一行。
+        master_lines.append("｜".join(ordered[:5]))
 
-    return lines
+        if len(ordered) > 5:
+            master_lines.append("｜".join(ordered[5:]))
+    else:
+        master_lines.append("指定资源库存：未获取")
+
+    # 登录统计独立于七日签到周期，固定放在资料模块最后。
+    if "连续登录" in values:
+        match = re.match(
+            r"\\s*(.*?)\\s*/\\s*累计登录：\\s*(.*)",
+            values["连续登录"],
+        )
+
+        if match:
+            master_lines.append(
+                f"登录统计：连续登录 {match.group(1)}"
+                f"｜累计登录 {match.group(2)}"
+            )
+        else:
+            master_lines.append(
+                f"登录统计：连续登录 {values['连续登录']}"
+            )
+    else:
+        master_lines.append("登录统计：未获取")
+
+    return login_lines, master_lines
 
 
 def _collect_gift_results(log_messages: list[str]) -> list[str]:
