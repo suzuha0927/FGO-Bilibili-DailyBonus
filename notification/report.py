@@ -461,6 +461,11 @@ def _render_report(lines: list[str]) -> str:
     suffix = "……（详细过程请查看 GitHub Actions 日志）"
     budget = MAX_REPORT_CHARS - len(suffix) - 2
     required = {0}
+    required.update(
+        index
+        for index, line in enumerate(lines)
+        if line.startswith("服务器时间：")
+    )
     section_indexes = [
         index
         for index, line in enumerate(lines)
@@ -546,10 +551,30 @@ def _render_report(lines: list[str]) -> str:
         if selected_length() + len(line) + 1 <= budget:
             selected[index] = line
 
-    compact = "\n".join(
+    server_time_index = next(
+        (
+            index
+            for index, line in enumerate(lines)
+            if line.startswith("服务器时间：")
+        ),
+        None,
+    )
+    compact_lines = [
         selected[index]
         for index in sorted(selected)
-    ).strip()
+        if index != server_time_index
+    ]
+    compact = "\n".join(compact_lines).strip()
+    if server_time_index is not None:
+        return (
+            compact
+            + "\n"
+            + suffix
+            + "\n"
+            + selected[server_time_index]
+            + "\n"
+        )
+
     return compact + "\n" + suffix + "\n"
 
 
@@ -563,6 +588,14 @@ def build_report(
     del elapsed
 
     messages = [str(item).strip() for item in log_messages]
+    server_time = next(
+        (
+            line.strip()
+            for line in str(summary or "").splitlines()
+            if line.strip().startswith("服务器时间：")
+        ),
+        "",
+    )
 
     toplogin_done = "TopLogin 完成" in messages
 
@@ -676,6 +709,9 @@ def build_report(
                 "服务器维护中，本次签到跳过：",
             )):
                 lines.append(message)
+
+    if server_time:
+        lines.extend(["", server_time])
 
     return _render_report(lines)
 

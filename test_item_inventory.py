@@ -570,6 +570,7 @@ QP：999
 今日获得友情点：+50
 连续登录：7 天 / 累计登录：100 天
 本次签到周期：第2天
+服务器时间：2026-12-21 08:17:51
 本次规则奖励：
   - 圣晶石 ×1
 本次实际领取：签到奖励
@@ -607,6 +608,41 @@ QP：999
             report,
         )
         self.assertIn("合成成功：青铜果实 ×1", report)
+        self.assertEqual(
+            report.rstrip().splitlines()[-1],
+            "服务器时间：2026-12-21 08:17:51",
+        )
+
+    def test_server_time_is_appended_once_and_cycle_remains_unknown(self):
+        summary = """本次签到周期：无法确认
+本次规则奖励：周期天数无法确认
+连续登录：3 天 / 累计登录：21 天
+服务器时间：2026-12-21 08:17:51
+服务器时间：2026-12-21 08:17:51"""
+
+        report = build_report(
+            summary,
+            ["TopLogin 完成", "完成, 耗时 1.0s"],
+            None,
+            1,
+        )
+
+        self.assertEqual(report.count("服务器时间："), 1)
+        self.assertEqual(
+            report.rstrip().splitlines()[-1],
+            "服务器时间：2026-12-21 08:17:51",
+        )
+        self.assertIn("七日签到：无法确认", report)
+        self.assertIn("今日规则奖励：无法确认", report)
+        self.assertIn("登录统计：连续登录 3 天｜累计登录 21 天", report)
+
+        report_without_time = build_report(
+            "本次签到周期：无法确认",
+            ["TopLogin 完成", "完成, 耗时 1.0s"],
+            None,
+            1,
+        )
+        self.assertNotIn("服务器时间：", report_without_time)
 
     def test_final_report_excludes_atlas_and_gacha_debug_logs(self):
         report = build_report(
