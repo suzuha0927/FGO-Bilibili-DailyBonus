@@ -40,7 +40,8 @@ def _format_login_summary(
     values = {}
     inventory = {}
     rewards = []
-    actual_rewards = []
+    actual_login_rewards = []
+    campaign_rewards = []
     rules = []
     current_section = ""
 
@@ -48,6 +49,36 @@ def _format_login_summary(
         line = raw_line.strip()
 
         if not line:
+            continue
+
+        if line.startswith(("好友 ID：", "今日获得友情点：")):
+            key, _, value = line.partition("：")
+            values[key] = value
+            continue
+
+        if line.startswith("魔力棱镜"):
+            match = re.search(
+                r"魔力棱镜\s*[:：]?\s*(.*?)\s*/\s*稀有魔力棱镜\s*[:：]\s*(.+)",
+                line,
+            )
+            if match:
+                values["魔力棱镜"] = match.group(1).strip()
+                values["稀有魔力棱镜"] = match.group(2).strip()
+                continue
+
+        if line.startswith("连续登录"):
+            values["连续登录"] = line.split("：", 1)[-1].strip()
+            continue
+
+        if line.startswith((
+            "御主：",
+            "圣晶石：",
+            "QP：",
+            "当前 AP：",
+            "本次签到周期：",
+        )):
+            key, _, value = line.partition("：")
+            values[key] = value.strip()
             continue
 
         if line == "资源库存：":
@@ -58,8 +89,14 @@ def _format_login_summary(
             current_section = "rewards"
             continue
 
-        if line.startswith(("本次实际领取：", "活动奖励：")):
-            current_section = "actual"
+        if line.startswith("本次实际领取："):
+            actual_login_rewards.append(line)
+            current_section = "login_bonus"
+            continue
+
+        if line.startswith("活动奖励："):
+            campaign_rewards.append(line)
+            current_section = "campaign_bonus"
             continue
 
         if line.startswith("七日签到规则："):
@@ -77,11 +114,21 @@ def _format_login_summary(
                 rewards.append(line.lstrip("- "))
             continue
 
-        if current_section == "actual":
+        if current_section in ("login_bonus", "campaign_bonus"):
             if line.startswith("-"):
-                actual_rewards.append(line.lstrip("- "))
+                target = (
+                    actual_login_rewards
+                    if current_section == "login_bonus"
+                    else campaign_rewards
+                )
+                target.append(line.lstrip("- "))
             elif "：" in line:
-                actual_rewards.append(line)
+                target = (
+                    actual_login_rewards
+                    if current_section == "login_bonus"
+                    else campaign_rewards
+                )
+                target.append(line)
             continue
 
         if current_section == "rules":
@@ -89,47 +136,39 @@ def _format_login_summary(
                 rules.append(line)
             continue
 
-        if line.startswith((
-            "御主：",
-            "圣晶石：",
-            "QP：",
-            "魔力棱镜：",
-            "当前 AP：",
-            "连续登录：",
-            "本次签到周期：",
-        )):
-            key, _, value = line.partition("：")
-            values[key] = value
-
     # 第一部分：登录签到、七日签到周期和今日规则奖励。
     login_lines = []
 
     cycle = values.get("本次签到周期", "")
-
-    if cycle.startswith("第"):
-        login_lines.append(f"七日签到：{cycle}")
-    elif cycle:
+    if cycle:
         login_lines.append(f"七日签到：{cycle}")
     else:
         login_lines.append("七日签到：未获取")
 
     if rewards:
-        login_lines.append(
-            "今日规则奖励：" + "；".join(rewards)
-        )
+        login_lines.append("今日规则奖励：" + "；".join(rewards))
     elif cycle.startswith("第"):
         login_lines.append("今日规则奖励：未能从签到数据中解析")
     else:
         login_lines.append("今日规则奖励：无法确认")
 
-    if actual_rewards:
+    if actual_login_rewards:
+        login_lines.extend(actual_login_rewards)
+    else:
         login_lines.append(
-            "实际领取：" + "；".join(actual_rewards)
+            "本次实际领取：未找到可展示的独立签到奖励明细"
+        )
+
+    if campaign_rewards:
+        login_lines.extend(campaign_rewards)
+    else:
+        login_lines.append(
+            "活动奖励：未找到可展示的活动奖励明细"
         )
 
     login_lines.extend(rules)
 
-    # 第二部分：御主资料和指定资源库存。
+    # 第二部分：御主资料与资源库存。
     master_lines = []
 
     if "御主" in values:
@@ -137,56 +176,53 @@ def _format_login_summary(
     else:
         master_lines.append("御主资料：未获取")
 
-    if "圣晶石" in values or "QP" in values:
-        parts = []
+    if "好友 ID" in values:
+        master_lines.append(f"好友 ID {values['好友 ID']}")
+    else:
+        master_lines.append("好友 ID：未获取")
 
-        if "圣晶石" in values:
-            parts.append(f"圣晶石 {values['圣晶石']}")
+    stone_qp = []
+    if "圣晶石" in values:
+        stone_qp.append(f"圣晶石 {values['圣晶石']}")
+    if "QP" in values:
+        stone_qp.append(f"QP {values['QP']}")
+    if stone_qp:
+        master_lines.append("｜".join(stone_qp))
 
-        if "QP" in values:
-            parts.append(f"QP {values['QP']}")
-
-        master_lines.append("｜".join(parts))
-
+    prisms = []
     if "魔力棱镜" in values:
-        mana, separator, rare = values["魔力棱镜"].partition(
-            " / 稀有魔力棱镜："
-        )
-
-        parts = [f"魔力棱镜 {mana}"]
-
-        if separator:
-            parts.append(f"稀有魔力棱镜 {rare}")
-
-        master_lines.append("｜".join(parts))
+        prisms.append(f"魔力棱镜 {values['魔力棱镜']}")
+    if "稀有魔力棱镜" in values:
+        prisms.append(f"稀有魔力棱镜 {values['稀有魔力棱镜']}")
+    if prisms:
+        master_lines.append("｜".join(prisms))
 
     if "当前 AP" in values:
-        master_lines.append(f"AP {values['当前 AP']}")
-
-    resource_names = list(RESOURCE_DISPLAY_NAMES)
+        master_lines.append(f"当前 AP {values['当前 AP']}")
 
     ordered = [
         f"{RESOURCE_DISPLAY_NAMES[name]} {inventory[name]}"
-        for name in resource_names
+        for name in RESOURCE_DISPLAY_NAMES
         if name in inventory
     ]
-
     if ordered:
-        # 分成两行，避免资源库存全部挤在同一行。
-        master_lines.append("｜".join(ordered[:5]))
-
-        if len(ordered) > 5:
-            master_lines.append("｜".join(ordered[5:]))
+        for index in range(0, len(ordered), 5):
+            master_lines.append("｜".join(ordered[index:index + 5]))
     else:
         master_lines.append("指定资源库存：未获取")
 
-    # 登录统计独立于七日签到周期，固定放在资料模块最后。
+    if "今日获得友情点" in values:
+        master_lines.append(
+            f"今日获得友情点：{values['今日获得友情点']}"
+        )
+    else:
+        master_lines.append("今日获得友情点：未获取")
+
     if "连续登录" in values:
         match = re.match(
             r"\s*(.*?)\s*/\s*累计登录：\s*(.*)",
             values["连续登录"],
         )
-
         if match:
             master_lines.append(
                 f"登录统计：连续登录 {match.group(1)}"
@@ -416,6 +452,107 @@ def _module_not_reached(
     return ["已进入任务流程，但未找到本模块的执行记录"]
 
 
+def _render_report(lines: list[str]) -> str:
+    """限制报告长度，同时保留各功能模块的状态行。"""
+    content = "\n".join(lines).strip()
+    if len(content) + 1 <= MAX_REPORT_CHARS:
+        return content + "\n"
+
+    suffix = "……（详细过程请查看 GitHub Actions 日志）"
+    budget = MAX_REPORT_CHARS - len(suffix) - 2
+    required = {0}
+    section_indexes = [
+        index
+        for index, line in enumerate(lines)
+        if line.startswith("【")
+    ]
+
+    for section_number, start in enumerate(section_indexes):
+        required.add(start)
+        end = (
+            section_indexes[section_number + 1]
+            if section_number + 1 < len(section_indexes)
+            else len(lines)
+        )
+        status_index = next(
+            (index for index in range(start + 1, end) if lines[index].strip()),
+            None,
+        )
+        if status_index is not None:
+            required.add(status_index)
+
+    login_start = next(
+        (i for i, line in enumerate(lines) if line == "【登录签到】"),
+        None,
+    )
+    master_start = next(
+        (i for i, line in enumerate(lines) if line == "【御主信息与资源】"),
+        None,
+    )
+    if login_start is not None and master_start is not None:
+        for index in range(login_start + 1, master_start):
+            line = lines[index]
+            if line.startswith((
+                "七日签到：",
+                "今日规则奖励：",
+                "本次实际领取：",
+                "活动奖励：",
+                "七日签到规则：",
+            )):
+                required.add(index)
+            elif line.startswith("※") and not any(
+                lines[prior].startswith("※")
+                for prior in required
+                if login_start < prior < master_start
+            ):
+                required.add(index)
+
+        master_end = next(
+            (
+                i for i in range(master_start + 1, len(lines))
+                if lines[i].startswith("【")
+            ),
+            len(lines),
+        )
+        required.update(
+            index
+            for index in range(master_start + 1, master_end)
+            if lines[index].strip()
+        )
+
+    def clipped(index: int, limit: int) -> str:
+        line = lines[index]
+        if len(line) <= limit:
+            return line
+        return line[:limit - 1] + "…"
+
+    selected = {
+        index: clipped(index, 150)
+        for index in required
+    }
+
+    def selected_length() -> int:
+        return sum(len(line) + 1 for line in selected.values())
+
+    if selected_length() > budget:
+        selected = {
+            index: clipped(index, 80)
+            for index in required
+        }
+
+    for index, line in enumerate(lines):
+        if index in selected or not line.strip():
+            continue
+        if selected_length() + len(line) + 1 <= budget:
+            selected[index] = line
+
+    compact = "\n".join(
+        selected[index]
+        for index in sorted(selected)
+    ).strip()
+    return compact + "\n" + suffix + "\n"
+
+
 def build_report(
     summary: str,
     log_messages: list[str],
@@ -540,13 +677,7 @@ def build_report(
             )):
                 lines.append(message)
 
-    content = "\n".join(lines).strip()
-
-    if len(content) > MAX_REPORT_CHARS:
-        suffix = "\n……（详细过程请查看 GitHub Actions 日志）"
-        content = content[:MAX_REPORT_CHARS - len(suffix)] + suffix
-
-    return content + "\n"
+    return _render_report(lines)
 
 
 def write_report(
