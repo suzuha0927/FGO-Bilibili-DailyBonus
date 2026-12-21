@@ -328,35 +328,20 @@ def summarize(payload: dict, diagnostic_cb=None) -> str:
         except Exception:
             lines.append("当前 AP：暂时无法解析")
 
-    # 连续登录与七日奖励独立于 userGame 资料。
+    # 连续登录与七日签到周期是不同数据；当前代码没有可靠的周期天数来源。
     if user_login:
         lines.append(
             f"连续登录：{user_login.get('seqLoginCount', '?')} 天 / "
             f"累计登录：{user_login.get('totalLoginCount', '?')} 天"
         )
 
-        try:
-            seq_login_day = int(user_login.get("seqLoginCount"))
-        except (TypeError, ValueError):
-            seq_login_day = 0
-
-        if seq_login_day in SEVEN_DAY_LOGIN_REWARDS:
-            lines.append(f"本次签到周期：第{seq_login_day}天")
-            lines.append("本次规则奖励：")
-            lines.extend(
-                f"  - {item}"
-                for item in SEVEN_DAY_LOGIN_REWARDS[seq_login_day]
-            )
-            lines.append("七日签到规则：")
-            lines.extend(
-                f"  {rule}"
-                for rule in SEVEN_DAY_LOGIN_RULES
-            )
-        else:
-            lines.append(
-                "本次签到周期：无法确认"
-                f"（seqLoginCount={user_login.get('seqLoginCount', '?')}）"
-            )
+    lines.append("本次签到周期：无法确认")
+    lines.append("本次规则奖励：周期天数无法确认")
+    lines.append("七日签到规则：")
+    lines.extend(
+        f"  {rule}"
+        for rule in SEVEN_DAY_LOGIN_RULES
+    )
 
     replaced_items = replaced.get("userItem")
     updated_items = updated.get("userItem")

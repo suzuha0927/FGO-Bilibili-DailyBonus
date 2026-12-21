@@ -449,6 +449,27 @@ class ItemInventoryTests(unittest.TestCase):
         self.assertNotIn("减少", summary)
         self.assertNotIn("变化", summary)
 
+    def test_seq_login_count_is_not_used_as_seven_day_cycle(self):
+        summary = self.summarize_offline({
+            "cache": {
+                "replaced": {
+                    "userLogin": [{
+                        "seqLoginCount": 3,
+                        "totalLoginCount": 21,
+                    }],
+                }
+            }
+        })
+
+        self.assertIn("连续登录：3 天 / 累计登录：21 天", summary)
+        self.assertIn("本次签到周期：无法确认", summary)
+        self.assertIn("本次规则奖励：周期天数无法确认", summary)
+        self.assertNotIn("本次签到周期：第3天", summary)
+        self.assertNotIn("睿智的业火 ALL★5（SSR）×1", summary)
+
+        missing_login = self.summarize_offline({"cache": {}})
+        self.assertIn("本次签到周期：无法确认", missing_login)
+
     def test_daily_friend_points_and_missing_bonus_details_reach_report(self):
         summary = self.summarize_offline({
             "cache": {
