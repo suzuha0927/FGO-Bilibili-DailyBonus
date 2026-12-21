@@ -626,6 +626,7 @@ def main() -> int:
     else:
         log(f"token 剩余有效期 {remaining / 86400:.0f} 天")
 
+
     try:
         payload, apple = fgo_cn.toplogin(
             access_token=auth["access_token"],
@@ -638,11 +639,13 @@ def main() -> int:
             apple_min_ap=apple_min_ap,
             log_cb=log_cb,
         )
-    try:
-        write_login_schema(payload)
-        log_cb("已生成脱敏登录结构文件 login.json")
-    except Exception as exc:
-        log_cb(f"生成 login.json 失败，不影响签到流程：{exc}")
+
+        try:
+            write_login_schema(payload)
+            log_cb("已生成脱敏登录结构文件 login.json")
+        except Exception as exc:
+            log_cb(f"生成 login.json 失败，不影响签到流程：{exc}")
+
     except fgo_cn.FgoMaintenanceError as exc:
         log(f"服务器维护中，本次签到跳过：{exc}")
         if not _write_maintenance_report(str(exc)):
@@ -661,6 +664,7 @@ def main() -> int:
     finally:
         if changed:
             save_auth(auth, from_env)
+
 
     print()
     print("===== 签到成功 =====")
