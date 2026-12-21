@@ -51,6 +51,11 @@ def _format_login_summary(
         if not line:
             continue
 
+        # 服务器时间由 build_report 统一放在整份报告末尾。
+        # 不允许将其误收进活动奖励或其他摘要模块。
+        if line.startswith("服务器时间："):
+            continue
+
         if line.startswith(("好友 ID：", "今日获得友情点：")):
             key, _, value = line.partition("：")
             values[key] = value
