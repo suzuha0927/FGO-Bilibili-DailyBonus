@@ -34,6 +34,48 @@ REFRESH_THRESHOLD = 30 * 86400  # 剩余不足 30 天则刷新
 _START = time.time()
 _LOG_MESSAGES = []
 
+SEVEN_DAY_LOGIN_REWARDS = {
+    1: (
+        "友情点 ×2000",
+        "素材兑换券 ×1",
+        "英灵结晶·明星之芙芙 ALL阶★3（HP）×1",
+    ),
+    2: (
+        "圣晶石 ×1",
+        "素材兑换券 ×1",
+        "英灵结晶·太阳之芙芙 ALL阶★3（ATK）×1",
+    ),
+    3: (
+        "睿智的业火 ALL★5（SSR）×1",
+        "素材兑换券 ×1",
+        "英灵结晶·明星之芙芙 ALL阶★3（HP）×1",
+    ),
+    4: (
+        "圣晶石 ×1",
+        "素材兑换券 ×1",
+        "英灵结晶·太阳之芙芙 ALL阶★3（ATK）×1",
+    ),
+    5: (
+        "睿智的业火 ALL★5（SSR）×2",
+        "素材兑换券 ×1",
+        "兽之足迹 ×1",
+    ),
+    6: (
+        "圣晶石 ×2",
+        "素材兑换券 ×1",
+        "英灵结晶·流星之芙芙 ALL阶★4（HP）×1",
+    ),
+    7: (
+        "呼符 ×1",
+        "素材兑换券 ×1",
+        "英灵结晶·日轮之芙芙 ALL阶★4（ATK）×1",
+    ),
+}
+
+SEVEN_DAY_LOGIN_RULES = (
+    "※登录中断，或者登录达7天后，将从第1天重新开始。",
+    "※连续登录奖励于每日4:00发放。",
+)
 
 def log(msg: str) -> None:
     """带时间戳的单行日志，同时保留原始消息供通知报告使用。"""
@@ -281,11 +323,34 @@ def summarize(payload: dict, diagnostic_cb=None) -> str:
         except Exception:
             lines.append("当前 AP：暂时无法解析")
 
-    if user_login:
+        if user_login:
         lines.append(
             f"连续登录：{user_login.get('seqLoginCount', '?')} 天 / "
             f"累计登录：{user_login.get('totalLoginCount', '?')} 天"
         )
+
+        try:
+            seq_login_day = int(user_login.get("seqLoginCount"))
+        except (TypeError, ValueError):
+            seq_login_day = 0
+
+        if seq_login_day in SEVEN_DAY_LOGIN_REWARDS:
+            lines.append(f"本次签到周期：第{seq_login_day}天")
+            lines.append("今日规则奖励：")
+            lines.extend(
+                f"  - {item}"
+                for item in SEVEN_DAY_LOGIN_REWARDS[seq_login_day]
+            )
+            lines.append("七日签到规则：")
+            lines.extend(
+                f"  {rule}"
+                for rule in SEVEN_DAY_LOGIN_RULES
+            )
+        else:
+            lines.append(
+                "本次签到周期：无法确认"
+                f"（seqLoginCount={user_login.get('seqLoginCount', '?')}）"
+            )
 
     replaced_items = replaced.get("userItem")
     updated_items = updated.get("userItem")
@@ -375,8 +440,8 @@ def summarize(payload: dict, diagnostic_cb=None) -> str:
 
         success = resp.get("success") or {}
 
-        for key, title in (
-            ("seqLoginBonus", "签到奖励"),
+            for key, title in (
+            ("seqLoginBonus", "本次实际领取"),
             ("campaignbonus", "活动奖励"),
         ):
             bonus = success.get(key)
