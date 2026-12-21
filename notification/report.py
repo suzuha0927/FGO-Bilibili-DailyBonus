@@ -27,16 +27,16 @@ RESOURCE_DISPLAY_NAMES = {
 
 
 def _format_login_summary(summary: str) -> list[str]:
-    """提取必要的账号摘要和实际签到奖励，不发送好友 ID 与资源库存。"""
+    """提取必要的账号摘要、七日签到规则奖励和实际领取结果。"""
     selected = []
-    include_reward_items = False
+    include_detail = False
 
     for raw_line in str(summary or "").splitlines():
         line = raw_line.rstrip()
         stripped = line.strip()
 
         if not stripped:
-            include_reward_items = False
+            include_detail = False
             continue
 
         if stripped.startswith((
@@ -46,21 +46,29 @@ def _format_login_summary(summary: str) -> list[str]:
             "魔力棱镜：",
             "当前 AP：",
             "连续登录：",
-            "签到奖励：",
+            "本次签到周期：",
+            "今日规则奖励：",
+            "七日签到规则：",
+            "本次实际领取：",
             "活动奖励：",
         )):
             selected.append(stripped)
-            include_reward_items = stripped.startswith(("签到奖励：", "活动奖励："))
+            include_detail = stripped.startswith((
+                "今日规则奖励：",
+                "七日签到规则：",
+                "本次实际领取：",
+                "活动奖励：",
+            ))
             continue
 
-        if include_reward_items and line[:1].isspace() and stripped.startswith("-"):
-            selected.append(stripped)
-            continue
+        if include_detail and line[:1].isspace():
+            if stripped.startswith(("-", "※")):
+                selected.append(stripped)
+                continue
 
-        include_reward_items = False
+        include_detail = False
 
     return selected
-
 
 
 def _collect_gift_results(log_messages: list[str]) -> list[str]:
