@@ -1,4 +1,3 @@
-
 name: FGO B服每日签到
 
 on:
@@ -27,7 +26,6 @@ jobs:
           key: atlas-cn-gacha-${{ github.run_id }}
           restore-keys: |
             atlas-cn-gacha-
-
 
       - uses: actions/setup-python@v5
         with:
@@ -81,10 +79,11 @@ jobs:
           import json
           import os
           import pathlib
+          import urllib.error
           import urllib.request
           from datetime import datetime, timezone
 
-          webhook = os.environ.get("DISCORD_WEBHOOK_URL", "")
+          webhook = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
           if not webhook:
               raise SystemExit("Missing DISCORD_WEBHOOK_URL secret")
 
@@ -144,18 +143,44 @@ jobs:
               "allowed_mentions": {"parse": []}
           }).encode("utf-8")
 
+          webhook_url = webhook + ("&" if "?" in webhook else "?") + "wait=true"
+
           request = urllib.request.Request(
-              webhook,
+              webhook_url,
               data=payload,
-              headers={"Content-Type": "application/json"},
+              headers={
+                  "Content-Type": "application/json",
+                  "User-Agent": "FGO-Discord-Webhook-Diagnostic/1.0",
+              },
               method="POST"
           )
 
-          with urllib.request.urlopen(request, timeout=20) as response:
-              print("Discord 通知发送成功，HTTP", response.status)
+          try:
+              with urllib.request.urlopen(request, timeout=20) as response:
+                  result = json.loads(response.read().decode("utf-8"))
+                  message_id = result.get("id")
+
+                  if not message_id:
+                      raise RuntimeError("Discord 未返回消息 ID，无法确认消息发送成功")
+
+                  print("Discord 通知发送成功，HTTP", response.status)
+                  print("Discord 消息 ID：", message_id)
+
+          except urllib.error.HTTPError as error:
+              print("Discord 通知发送失败")
+              print("HTTP 状态：", error.code)
+
+              body = error.read().decode("utf-8", errors="replace")
+
+              try:
+                  result = json.loads(body)
+                  print("Discord 错误代码：", result.get("code", "未返回"))
+                  print("Discord 错误信息：", result.get("message", "未返回"))
+              except json.JSONDecodeError:
+                  print("Discord 返回了非 JSON 错误内容")
+
+              raise
           PY
-          
-      
 
       - name: Send Qmsg notification
         if: false
