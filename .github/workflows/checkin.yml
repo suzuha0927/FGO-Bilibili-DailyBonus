@@ -45,16 +45,6 @@ jobs:
           FGO_APPLE_AP_MIN: ${{ vars.FGO_APPLE_AP_MIN || '40' }}
 
 
-      - name: 上传登录结构文件
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: login-json-schema
-          path: login.json
-          if-no-files-found: warn
-          retention-days: 1
-
-
       - name: Save updated Atlas item database
         if: always()
         run: |
