@@ -1,3 +1,4 @@
+
 # -*- coding: utf-8 -*-
 """FGO B服每日签到: 执行 toplogin 并输出账号/奖励摘要。
 
@@ -77,14 +78,17 @@ SEVEN_DAY_LOGIN_RULES = (
     "※连续登录奖励于每日4:00发放。",
 )
 
+
 def log(msg: str) -> None:
     """带时间戳的单行日志，同时保留原始消息供通知报告使用。"""
     _LOG_MESSAGES.append(str(msg))
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
+
 def log_cb(msg: str) -> None:
     """传给 fgo_cn 的日志回调。"""
     log(msg)
+
 
 def _write_failure_report() -> None:
     """任务提前失败时，仍生成只包含失败原因的通知报告。"""
@@ -97,6 +101,7 @@ def _write_failure_report() -> None:
         )
     except Exception as exc:
         log(f"失败通知报告生成失败: {type(exc).__name__}: {exc}")
+
 
 def _write_maintenance_report(message: str) -> bool:
     """服务器维护时生成独立的通知报告；返回是否写入成功。"""
@@ -116,6 +121,7 @@ def _write_maintenance_report(message: str) -> bool:
         return False
 
     return True
+
 
 def load_auth() -> tuple[dict, bool]:
     """返回 (auth, from_env)。"""
@@ -234,7 +240,6 @@ def _uncached_item_ids(
     )
 
 
-
 def _get_friend_point(replaced: dict, updated: dict) -> int | None:
     """合并 tblUserGame，并返回最新可靠的 friendPoint；不读取 weekFriendPoint。"""
     records_by_user = {}
@@ -323,34 +328,35 @@ def summarize(payload: dict, diagnostic_cb=None) -> str:
         except Exception:
             lines.append("当前 AP：暂时无法解析")
 
-        if user_login:
-            lines.append(
-                f"连续登录：{user_login.get('seqLoginCount', '?')} 天 / "
-                f"累计登录：{user_login.get('totalLoginCount', '?')} 天"
+    # 连续登录与七日奖励独立于 userGame 资料。
+    if user_login:
+        lines.append(
+            f"连续登录：{user_login.get('seqLoginCount', '?')} 天 / "
+            f"累计登录：{user_login.get('totalLoginCount', '?')} 天"
+        )
+
+        try:
+            seq_login_day = int(user_login.get("seqLoginCount"))
+        except (TypeError, ValueError):
+            seq_login_day = 0
+
+        if seq_login_day in SEVEN_DAY_LOGIN_REWARDS:
+            lines.append(f"本次签到周期：第{seq_login_day}天")
+            lines.append("本次规则奖励：")
+            lines.extend(
+                f"  - {item}"
+                for item in SEVEN_DAY_LOGIN_REWARDS[seq_login_day]
             )
-
-            try:
-                seq_login_day = int(user_login.get("seqLoginCount"))
-            except (TypeError, ValueError):
-                seq_login_day = 0
-
-            if seq_login_day in SEVEN_DAY_LOGIN_REWARDS:
-                lines.append(f"本次签到周期：第{seq_login_day}天")
-                lines.append("本次规则奖励：")
-                lines.extend(
-                    f"  - {item}"
-                    for item in SEVEN_DAY_LOGIN_REWARDS[seq_login_day]
-                )
-                lines.append("七日签到规则：")
-                lines.extend(
-                    f"  {rule}"
-                    for rule in SEVEN_DAY_LOGIN_RULES
-                )
-            else:
-                lines.append(
-                    "本次签到周期：无法确认"
-                    f"（seqLoginCount={user_login.get('seqLoginCount', '?')}）"
-                )
+            lines.append("七日签到规则：")
+            lines.extend(
+                f"  {rule}"
+                for rule in SEVEN_DAY_LOGIN_RULES
+            )
+        else:
+            lines.append(
+                "本次签到周期：无法确认"
+                f"（seqLoginCount={user_login.get('seqLoginCount', '?')}）"
+            )
 
     replaced_items = replaced.get("userItem")
     updated_items = updated.get("userItem")
