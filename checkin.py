@@ -506,6 +506,80 @@ def summarize(payload: dict, diagnostic_cb=None) -> str:
     return "\n".join(lines) if lines else "未解析到账号信息"
 
 
+
+def _login_value_schema(value, depth=0):
+    """生成不包含实际字段值的 JSON 结构快照。"""
+    if depth >= 10:
+        return {"type": type(value).__name__, "truncated": True}
+
+    if isinstance(value, dict):
+        return {
+            "type": "object",
+            "fields": {
+                str(key): _login_value_schema(item, depth + 1)
+                for key, item in value.items()
+            },
+        }
+
+    if isinstance(value, list):
+        shapes = []
+        seen = set()
+
+        for item in value[:1000]:
+            shape = _login_value_schema(item, depth + 1)
+            marker = json.dumps(
+                shape,
+                ensure_ascii=False,
+                sort_keys=True,
+            )
+
+            if marker not in seen:
+                seen.add(marker)
+                shapes.append(shape)
+
+            if len(shapes) >= 20:
+                break
+
+        return {
+            "type": "array",
+            "length": len(value),
+            "sampled_items": min(len(value), 1000),
+            "item_shapes": shapes,
+        }
+
+    if value is None:
+        return {"type": "null"}
+
+    if isinstance(value, bool):
+        return {"type": "boolean"}
+
+    if isinstance(value, (int, float)):
+        return {"type": "number"}
+
+    if isinstance(value, str):
+        return {"type": "string"}
+
+    return {"type": type(value).__name__}
+
+
+def write_login_schema(payload):
+    """写入脱敏后的登录响应结构，不保存原始字段值。"""
+    schema = {
+        "_description": (
+            "脱敏结构快照：仅包含字段名称、数据类型和数组结构，"
+            "不包含原始字段值。"
+        ),
+        "schema": _login_value_schema(payload),
+    }
+
+    with open("login.json", "w", encoding="utf-8") as file:
+        json.dump(
+            schema,
+            file,
+            ensure_ascii=False,
+            indent=2,
+        )
+
 def main() -> int:
     try:
         auth, from_env = load_auth()
@@ -564,6 +638,11 @@ def main() -> int:
             apple_min_ap=apple_min_ap,
             log_cb=log_cb,
         )
+    try:
+        write_login_schema(payload)
+        log_cb("已生成脱敏登录结构文件 login.json")
+    except Exception as exc:
+        log_cb(f"生成 login.json 失败，不影响签到流程：{exc}")
     except fgo_cn.FgoMaintenanceError as exc:
         log(f"服务器维护中，本次签到跳过：{exc}")
         if not _write_maintenance_report(str(exc)):
