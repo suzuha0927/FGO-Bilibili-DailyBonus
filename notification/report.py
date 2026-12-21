@@ -268,6 +268,25 @@ def _collect_friend_gacha_results(
             else:
                 results.append(f"检查状态：{reason}")
 
+        elif message.startswith("签到失败:") and any(
+            keyword in message
+            for keyword in (
+                "免费友情十连",
+                "友情池免费次数可用",
+            )
+        ):
+            results.append(
+                "执行失败：" + message.split(":", 1)[1].strip()
+            )
+
+        elif message.startswith((
+            "免费友情十连请求异常",
+            "免费友情十连未获得成功响应",
+            "免费友情十连响应未包含",
+            "免费友情十连响应缺少新 usk",
+        )):
+            results.append("执行失败：" + message)
+
         elif message.startswith("免费友情十连成功:"):
             pending_success = True
             results.append("免费十连执行成功")
@@ -281,7 +300,6 @@ def _collect_friend_gacha_results(
         results.append("召唤请求成功，但未解析到召唤结果")
 
     return list(dict.fromkeys(results))
-
 
 def _collect_event_gacha_results(
     log_messages: list[str],
@@ -396,7 +414,9 @@ def build_report(
     del elapsed
 
     messages = [str(item).strip() for item in log_messages]
+
     toplogin_done = "TopLogin 完成" in messages
+
     task_done = any(
         item.startswith("完成, 耗时")
         for item in messages
@@ -422,13 +442,17 @@ def build_report(
     else:
         lines.append("未能确认登录签到结果")
 
-    if summary:
-        for line in _format_login_summary(summary):
-            lines.append(line)
-    else:
-        lines.append("御主资料：未获取")
+    # 七日签到天数和规则奖励紧跟签到结果。
+    # 不与连续登录、累计登录统计混为一谈。
+    login_lines, master_lines = _format_login_summary(summary)
 
-    # 2. 礼物领取
+    lines.extend(login_lines)
+
+    # 2. 御主信息与资源库存
+    lines.extend(["", "【御主信息与资源】"])
+    lines.extend(master_lines)
+
+    # 3. 礼物领取
     lines.extend(["", "【礼物领取】"])
 
     gift_results = _collect_gift_results(messages)
@@ -440,7 +464,7 @@ def build_report(
     else:
         lines.append("已进入模块，但未找到可识别的领取记录")
 
-    # 3. 常驻友情池免费十连
+    # 4. 常驻友情池免费十连
     lines.extend(["", "【常驻友情池免费十连】"])
 
     friend_results = _collect_friend_gacha_results(messages)
@@ -452,7 +476,7 @@ def build_report(
     else:
         lines.append("未执行：前序流程中断或状态记录缺失")
 
-    # 4. 限时友情池及剧情池免费召唤
+    # 5. 限时友情池及剧情池免费召唤
     lines.extend(["", "【限时友情池及剧情池免费召唤】"])
 
     event_results = _collect_event_gacha_results(messages)
@@ -461,22 +485,29 @@ def build_report(
         lines.extend(event_results)
     elif not toplogin_done:
         lines.extend(_module_not_reached(False))
-    elif _has_log(messages, "===== 限时友情池及剧情池免费召唤 ====="):
+    elif _has_log(
+        messages,
+        "===== 限时友情池及剧情池免费召唤 =====",
+    ):
         lines.append("已检查，本次没有需要执行的活动免费召唤")
     else:
         lines.append("未执行：前序流程中断，或活动状态检查未完成")
 
-    # 5. AP 合成青铜果实
+    # 6. AP 合成青铜果实
     lines.extend(["", "【AP 合成青铜果实】"])
 
     if apple is not None:
         lines.extend(_format_apple(apple, messages))
+
     elif _has_log(messages, "苹果合成=关"):
         lines.append("未启用：苹果合成配置为关闭")
+
     elif not toplogin_done:
         lines.append("未执行：前序签到流程未完成")
+
     elif task_done:
-        lines.append("未启用或未返回合成数据")
+        lines.append("已启用，但未返回合成结果数据")
+
     else:
         lines.append("未执行：任务流程提前中断，未取得合成结果")
 
@@ -497,13 +528,13 @@ def build_report(
             )):
                 lines.append(message)
 
-    content = "\n".join(lines).strip()
+    content = "\\n".join(lines).strip()
 
     if len(content) > MAX_REPORT_CHARS:
-        suffix = "\n……（详细过程请查看 GitHub Actions 日志）"
+        suffix = "\\n……（详细过程请查看 GitHub Actions 日志）"
         content = content[:MAX_REPORT_CHARS - len(suffix)] + suffix
 
-    return content + "\n"
+    return content + "\\n"
 
 
 def write_report(
