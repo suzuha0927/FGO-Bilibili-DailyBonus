@@ -1,4 +1,3 @@
-
 name: FGO B服每日签到
 
 on:
@@ -28,7 +27,6 @@ jobs:
           restore-keys: |
             atlas-cn-gacha-
 
-
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -45,6 +43,7 @@ jobs:
           FGO_AUTH_JSON: ${{ secrets.FGO_AUTH_JSON }}
           FGO_APPLE_NUM: ${{ vars.FGO_APPLE_NUM || '999' }}
           FGO_APPLE_AP_MIN: ${{ vars.FGO_APPLE_AP_MIN || '40' }}
+
 
       - name: Save updated Atlas item database
         if: always()
@@ -68,7 +67,7 @@ jobs:
           FGO_UPDATE_PAT: ${{ secrets.FGO_UPDATE_PAT }}
 
       - name: Send Discord notification
-        if: false
+        if: ${{ always() && (failure() || github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && github.event.schedule == '5 17 * * *')) }}
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           JOB_STATUS: ${{ job.status }}
@@ -81,10 +80,11 @@ jobs:
           import json
           import os
           import pathlib
+          import urllib.error
           import urllib.request
           from datetime import datetime, timezone
 
-          webhook = os.environ.get("DISCORD_WEBHOOK_URL", "")
+          webhook = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
           if not webhook:
               raise SystemExit("Missing DISCORD_WEBHOOK_URL secret")
 
@@ -93,13 +93,6 @@ jobs:
           run_url = os.environ.get("RUN_URL", "")
           event = os.environ.get("EVENT_NAME", "")
           schedule = os.environ.get("EVENT_SCHEDULE", "")
-
-          if status == "success":
-              title = "FGO 每日定时签到完成"
-              mark = "成功"
-          else:
-              title = "FGO 自动任务执行失败"
-              mark = "失败"
 
           if event == "schedule" and schedule == "5 17 * * *":
               trigger = "每日定时签到"
@@ -110,17 +103,28 @@ jobs:
           else:
               trigger = event or "未知"
 
-          log_path = pathlib.Path("checkin.log")
-          if log_path.exists():
-              log = log_path.read_text(
+          report_path = pathlib.Path("notification_report.txt")
+          if report_path.is_file():
+              report = report_path.read_text(
                   encoding="utf-8",
                   errors="replace"
-              )
-              log = log[-1250:]
-              log = log.replace("```", "'''")
+              ).strip()
+              if not report:
+                  report = "通知摘要文件为空，请查看 GitHub Actions 运行日志。"
           else:
-              log = "没有找到签到日志文件。"
+              report = "未能生成任务结果摘要，请查看 GitHub Actions 运行日志。"
 
+          report = report.replace("```", "'''")
+
+          if "【服务器维护】" in report:
+              title = "FGO 服务器维护，本次签到跳过"
+              mark = "维护跳过"
+          elif status == "success":
+              title = "FGO 每日定时任务完成"
+              mark = "成功"
+          else:
+              title = "FGO 自动任务执行失败"
+              mark = "失败"
           now = datetime.now(timezone.utc).strftime(
               "%Y-%m-%d %H:%M:%S UTC"
           )
@@ -132,8 +136,8 @@ jobs:
               f"运行编号：#{run_number}\n"
               f"通知时间：{now}\n"
               f"运行详情：{run_url}\n\n"
-              f"**签到日志摘要**\n"
-              f"```text\n{log}\n```"
+              f"**任务结果摘要**\n"
+              f"```text\n{report}\n```"
           )
 
           content = content[:1950]
@@ -144,21 +148,47 @@ jobs:
               "allowed_mentions": {"parse": []}
           }).encode("utf-8")
 
+          webhook_url = webhook + ("&" if "?" in webhook else "?") + "wait=true"
+
           request = urllib.request.Request(
-              webhook,
+              webhook_url,
               data=payload,
-              headers={"Content-Type": "application/json"},
+              headers={
+                  "Content-Type": "application/json",
+                  "User-Agent": "FGO-Discord-Webhook-Diagnostic/1.0",
+              },
               method="POST"
           )
 
-          with urllib.request.urlopen(request, timeout=20) as response:
-              print("Discord 通知发送成功，HTTP", response.status)
+          try:
+              with urllib.request.urlopen(request, timeout=20) as response:
+                  result = json.loads(response.read().decode("utf-8"))
+                  message_id = result.get("id")
+
+                  if not message_id:
+                      raise RuntimeError("Discord 未返回消息 ID，无法确认消息发送成功")
+
+                  print("Discord 通知发送成功，HTTP", response.status)
+                  print("Discord 消息 ID：", message_id)
+
+          except urllib.error.HTTPError as error:
+              print("Discord 通知发送失败")
+              print("HTTP 状态：", error.code)
+
+              body = error.read().decode("utf-8", errors="replace")
+
+              try:
+                  result = json.loads(body)
+                  print("Discord 错误代码：", result.get("code", "未返回"))
+                  print("Discord 错误信息：", result.get("message", "未返回"))
+              except json.JSONDecodeError:
+                  print("Discord 返回了非 JSON 错误内容")
+
+              raise
           PY
-          
-      
 
       - name: Send Qmsg notification
-        if: ${{ always() && (failure() || github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && github.event.schedule == '5 17 * * *')) }}
+        if: false
         env:
           QMSG_KEY: ${{ secrets.QMSG_KEY }}
           JOB_STATUS: ${{ job.status }}
@@ -169,6 +199,7 @@ jobs:
         run: |
           python - <<'PY'
           import os
+          import json
           import pathlib
           import urllib.parse
           import urllib.request
@@ -183,13 +214,6 @@ jobs:
           event = os.environ.get("EVENT_NAME", "")
           schedule = os.environ.get("EVENT_SCHEDULE", "")
           run_url = os.environ.get("RUN_URL", "")
-
-          if status == "success":
-              title = "FGO 每日定时任务完成"
-              mark = "成功"
-          else:
-              title = "FGO 自动任务执行失败"
-              mark = "失败"
 
           if event == "schedule" and schedule == "5 17 * * *":
               trigger = "每日定时签到"
@@ -212,6 +236,16 @@ jobs:
           else:
               report = "未能生成任务结果摘要，请查看 GitHub Actions 运行日志。"
 
+          if "【服务器维护】" in report:
+              title = "FGO 服务器维护，本次签到跳过"
+              mark = "维护跳过"
+          elif status == "success":
+              title = "FGO 每日定时任务完成"
+              mark = "成功"
+          else:
+              title = "FGO 自动任务执行失败"
+              mark = "失败"
+
           now = datetime.now(timezone.utc).strftime(
               "%Y-%m-%d %H:%M:%S UTC"
           )
@@ -223,7 +257,6 @@ jobs:
               f"运行编号：#{run_number}\n"
               f"通知时间：{now}\n\n"
               f"{report}\n\n"
-              f"运行详情：{run_url}"
           )
 
           msg = msg[:1800]
@@ -239,5 +272,16 @@ jobs:
           )
 
           with urllib.request.urlopen(req, timeout=20) as response:
-              print("Qmsg 通知发送成功，HTTP", response.status)
+              body = response.read().decode("utf-8", errors="replace")
+              print("Qmsg HTTP 状态：", response.status)
+              print("Qmsg 返回内容：", body)
+
+              result = json.loads(body)
+
+              if result.get("success") is not True:
+                  raise RuntimeError(
+                      f"Qmsg 推送失败：{result.get('message', '未知错误')}"
+                  )
+
+              print("Qmsg 消息已提交，消息 ID：", result.get("data"))
           PY

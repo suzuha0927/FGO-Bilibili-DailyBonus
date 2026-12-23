@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import checkin
 import item_database
-from notification.report import build_report
+from notification.report import MAX_REPORT_CHARS, build_report
 
 
 ROOT = Path(__file__).resolve().parent
@@ -252,7 +252,7 @@ class ItemInventoryTests(unittest.TestCase):
         summary = self.summarize_offline(payload, diagnostic_cb=diagnostics.append)
         self.assertEqual(
             diagnostics,
-            ["1 个不同 itemId 未命中本地名称缓存: 999999"],
+            ["Atlas CN 仍未匹配：1 项\n999999"],
         )
         self.assertNotIn("999999", summary)
         self.assertNotIn("未命中本地名称缓存", summary)
@@ -449,6 +449,201 @@ class ItemInventoryTests(unittest.TestCase):
         self.assertNotIn("减少", summary)
         self.assertNotIn("变化", summary)
 
+    def test_seq_login_count_is_not_used_as_seven_day_cycle(self):
+        summary = self.summarize_offline({
+            "cache": {
+                "replaced": {
+                    "userLogin": [{
+                        "seqLoginCount": 3,
+                        "totalLoginCount": 21,
+                    }],
+                }
+            }
+        })
+
+        self.assertIn("连续登录：3 天 / 累计登录：21 天", summary)
+        self.assertIn("本次签到周期：无法确认", summary)
+        self.assertIn("本次规则奖励：周期天数无法确认", summary)
+        self.assertNotIn("本次签到周期：第3天", summary)
+        self.assertNotIn("睿智的业火 ALL★5（SSR）×1", summary)
+
+        missing_login = self.summarize_offline({"cache": {}})
+        self.assertIn("本次签到周期：无法确认", missing_login)
+
+    def test_daily_friend_points_and_missing_bonus_details_reach_report(self):
+        summary = self.summarize_offline({
+            "cache": {
+                "replaced": {
+                    "userGame": [{"name": "测试御主", "friendCode": "123456"}],
+                    "userItem": [],
+                    "tblUserGame": [{"userId": "test", "friendPoint": 600}],
+                }
+            },
+            "response": [{
+                "success": {
+                    "addFriendPoint": 0,
+                    "seqLoginBonus": [{
+                        "message": "签到奖励",
+                        "items": [{"name": "友情点", "num": 50}],
+                    }],
+                    "campaignbonus": [{
+                        "name": "活动奖励",
+                        "items": [{"name": "圣晶石", "num": 2}],
+                    }],
+                }
+            }],
+        })
+
+        report = build_report(summary, [], None, 1)
+
+        self.assertIn("今日获得友情点：+0", summary)
+        self.assertIn("本次实际领取：签到奖励", report)
+        self.assertIn("友情点 ×50", report)
+        self.assertIn("活动奖励：活动奖励", report)
+        self.assertIn("圣晶石 ×2", report)
+        self.assertNotIn(
+            "本次实际领取：未找到可展示的独立签到奖励明细",
+            report,
+        )
+        self.assertIn("好友 ID 123456", report)
+        self.assertIn("今日获得友情点：+0", report)
+
+    def test_missing_friend_point_and_empty_bonus_lists_are_explicit(self):
+        summary = self.summarize_offline({
+            "cache": {
+                "replaced": {
+                    "userGame": [{"name": "测试御主", "friendCode": "123456"}],
+                    "tblUserGame": [{
+                        "friendPoint": 600,
+                        "weekFriendPoint": 99,
+                    }],
+                    "userItem": [],
+                }
+            },
+            "response": [{
+                "success": {
+                    "friendPoint": 600,
+                    "weekFriendPoint": 99,
+                    "seqLoginBonus": [],
+                    "campaignbonus": [{}],
+                }
+            }],
+        })
+
+        report = build_report(summary, [], None, 1)
+
+        self.assertIn(
+            "今日获得友情点：未从 TopLogin 响应中获取",
+            summary,
+        )
+        self.assertNotIn("今日获得友情点：+0", summary)
+        self.assertIn(
+            "本次实际领取：未找到可展示的独立签到奖励明细",
+            summary,
+        )
+        self.assertIn(
+            "活动奖励：未找到可展示的活动奖励明细",
+            summary,
+        )
+        self.assertIn(
+            "今日获得友情点：未从 TopLogin 响应中获取",
+            report,
+        )
+        self.assertIn(
+            "本次实际领取：未找到可展示的独立签到奖励明细",
+            report,
+        )
+        self.assertIn(
+            "活动奖励：未找到可展示的活动奖励明细",
+            report,
+        )
+
+    def test_report_layout_and_length_keep_all_module_statuses(self):
+        summary = """御主：测试御主 Lv.120
+好友 ID：123456
+圣晶石：20（免费 12 / 付费 8）
+QP：999
+魔力棱镜：3 / 稀有魔力棱镜：4
+当前 AP：80/140
+资源库存：
+  呼符：2
+今日获得友情点：+50
+连续登录：7 天 / 累计登录：100 天
+本次签到周期：第2天
+服务器时间：2026-12-21 08:17:51
+本次规则奖励：
+  - 圣晶石 ×1
+本次实际领取：签到奖励
+  - 友情点 ×50
+活动奖励：活动奖励
+  - 圣晶石 ×2
+七日签到规则：
+  ※ 规则说明"""
+        report = build_report(
+            summary,
+            [
+                f"活动召唤失败：卡池 {index} " + "x" * 100
+                for index in range(30)
+            ],
+            {"converted": 1},
+            1,
+        )
+
+        self.assertLessEqual(len(report), MAX_REPORT_CHARS)
+        for section in (
+            "【登录签到】",
+            "【御主信息与资源】",
+            "【礼物领取】",
+            "【常驻友情池免费十连】",
+            "【限时友情池及剧情池免费召唤】",
+            "【AP 合成青铜果实】",
+        ):
+            self.assertIn(section, report)
+        self.assertIn("好友 ID 123456", report)
+        self.assertIn("今日获得友情点：+50", report)
+        self.assertIn("本次实际领取：签到奖励", report)
+        self.assertIn("活动奖励：活动奖励", report)
+        self.assertIn(
+            "登录统计：连续登录 7 天｜累计登录 100 天",
+            report,
+        )
+        self.assertIn("合成成功：青铜果实 ×1", report)
+        self.assertEqual(
+            report.rstrip().splitlines()[-1],
+            "服务器时间：2026-12-21 08:17:51",
+        )
+
+    def test_server_time_is_appended_once_and_cycle_remains_unknown(self):
+        summary = """本次签到周期：无法确认
+本次规则奖励：周期天数无法确认
+连续登录：3 天 / 累计登录：21 天
+服务器时间：2026-12-21 08:17:51
+服务器时间：2026-12-21 08:17:51"""
+
+        report = build_report(
+            summary,
+            ["TopLogin 完成", "完成, 耗时 1.0s"],
+            None,
+            1,
+        )
+
+        self.assertEqual(report.count("服务器时间："), 1)
+        self.assertEqual(
+            report.rstrip().splitlines()[-1],
+            "服务器时间：2026-12-21 08:17:51",
+        )
+        self.assertIn("七日签到：无法确认", report)
+        self.assertIn("今日规则奖励：无法确认", report)
+        self.assertIn("登录统计：连续登录 3 天｜累计登录 21 天", report)
+
+        report_without_time = build_report(
+            "本次签到周期：无法确认",
+            ["TopLogin 完成", "完成, 耗时 1.0s"],
+            None,
+            1,
+        )
+        self.assertNotIn("服务器时间：", report_without_time)
+
     def test_final_report_excludes_atlas_and_gacha_debug_logs(self):
         report = build_report(
             summary="资源库存：\n  蓝苹果：5",
@@ -462,8 +657,8 @@ class ItemInventoryTests(unittest.TestCase):
             elapsed=1,
         )
 
-        self.assertIn("蓝苹果：5", report)
-        self.assertIn("活动召唤成功：限时卡池，免费十连", report)
+        self.assertIn("青铜果实 5", report)
+        self.assertIn("召唤成功：限时卡池，免费十连", report)
         self.assertNotIn("[Atlas核对]", report)
         self.assertNotIn("活动召唤请求参数", report)
         self.assertNotIn("物品数据库新增", report)

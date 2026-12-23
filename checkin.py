@@ -1,3 +1,4 @@
+
 # -*- coding: utf-8 -*-
 """FGO B服每日签到: 执行 toplogin 并输出账号/奖励摘要。
 
@@ -34,15 +35,60 @@ REFRESH_THRESHOLD = 30 * 86400  # 剩余不足 30 天则刷新
 _START = time.time()
 _LOG_MESSAGES = []
 
+SEVEN_DAY_LOGIN_REWARDS = {
+    1: (
+        "友情点 ×2000",
+        "素材兑换券 ×1",
+        "英灵结晶·明星之芙芙 ALL阶★3（HP）×1",
+    ),
+    2: (
+        "圣晶石 ×1",
+        "素材兑换券 ×1",
+        "英灵结晶·太阳之芙芙 ALL阶★3（ATK）×1",
+    ),
+    3: (
+        "睿智的业火 ALL★5（SSR）×1",
+        "素材兑换券 ×1",
+        "英灵结晶·明星之芙芙 ALL阶★3（HP）×1",
+    ),
+    4: (
+        "圣晶石 ×1",
+        "素材兑换券 ×1",
+        "英灵结晶·太阳之芙芙 ALL阶★3（ATK）×1",
+    ),
+    5: (
+        "睿智的业火 ALL★5（SSR）×2",
+        "素材兑换券 ×1",
+        "兽之足迹 ×1",
+    ),
+    6: (
+        "圣晶石 ×2",
+        "素材兑换券 ×1",
+        "英灵结晶·流星之芙芙 ALL阶★4（HP）×1",
+    ),
+    7: (
+        "呼符 ×1",
+        "素材兑换券 ×1",
+        "英灵结晶·日轮之芙芙 ALL阶★4（ATK）×1",
+    ),
+}
+
+SEVEN_DAY_LOGIN_RULES = (
+    "※登录中断，或者登录达7天后，将从第1天重新开始。",
+    "※连续登录奖励于每日4:00发放。",
+)
+
 
 def log(msg: str) -> None:
     """带时间戳的单行日志，同时保留原始消息供通知报告使用。"""
     _LOG_MESSAGES.append(str(msg))
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
+
 def log_cb(msg: str) -> None:
     """传给 fgo_cn 的日志回调。"""
     log(msg)
+
 
 def _write_failure_report() -> None:
     """任务提前失败时，仍生成只包含失败原因的通知报告。"""
@@ -55,6 +101,27 @@ def _write_failure_report() -> None:
         )
     except Exception as exc:
         log(f"失败通知报告生成失败: {type(exc).__name__}: {exc}")
+
+
+def _write_maintenance_report(message: str) -> bool:
+    """服务器维护时生成独立的通知报告；返回是否写入成功。"""
+
+    content = (
+        "【FGO 每日任务结果】\n\n"
+        "【服务器维护】\n"
+        "本次签到跳过，未执行后续游戏操作。\n"
+        f"{message}\n"
+    )
+
+    try:
+        with open("notification_report.txt", "w", encoding="utf-8") as f:
+            f.write(content)
+    except Exception as exc:
+        log(f"维护通知报告生成失败: {type(exc).__name__}: {exc}")
+        return False
+
+    return True
+
 
 def load_auth() -> tuple[dict, bool]:
     """返回 (auth, from_env)。"""
@@ -173,7 +240,6 @@ def _uncached_item_ids(
     )
 
 
-
 def _get_friend_point(replaced: dict, updated: dict) -> int | None:
     """合并 tblUserGame，并返回最新可靠的 friendPoint；不读取 weekFriendPoint。"""
     records_by_user = {}
@@ -262,11 +328,20 @@ def summarize(payload: dict, diagnostic_cb=None) -> str:
         except Exception:
             lines.append("当前 AP：暂时无法解析")
 
+    # 连续登录与七日签到周期是不同数据；当前代码没有可靠的周期天数来源。
     if user_login:
         lines.append(
             f"连续登录：{user_login.get('seqLoginCount', '?')} 天 / "
             f"累计登录：{user_login.get('totalLoginCount', '?')} 天"
         )
+
+    lines.append("本次签到周期：无法确认")
+    lines.append("本次规则奖励：周期天数无法确认")
+    lines.append("七日签到规则：")
+    lines.extend(
+        f"  {rule}"
+        for rule in SEVEN_DAY_LOGIN_RULES
+    )
 
     replaced_items = replaced.get("userItem")
     updated_items = updated.get("userItem")
@@ -350,18 +425,31 @@ def summarize(payload: dict, diagnostic_cb=None) -> str:
             )
         )
 
+    today_friend_point = None
+    actual_login_bonus_found = False
+    campaign_bonus_found = False
+
     for resp in payload.get("response") or []:
         if not isinstance(resp, dict):
             continue
 
         success = resp.get("success") or {}
+        if not isinstance(success, dict):
+            continue
+
+        # 今日获得的友情点，与当前友情点总库存分开显示。
+        if "addFriendPoint" in success:
+            try:
+                today_friend_point = int(success["addFriendPoint"])
+            except (TypeError, ValueError):
+                pass
 
         for key, title in (
-            ("seqLoginBonus", "签到奖励"),
+            ("seqLoginBonus", "本次实际领取"),
             ("campaignbonus", "活动奖励"),
         ):
             bonus = success.get(key)
-            if not bonus:
+            if not isinstance(bonus, list) or not bonus:
                 continue
 
             for entry in bonus:
@@ -371,13 +459,39 @@ def summarize(payload: dict, diagnostic_cb=None) -> str:
                 message = entry.get("message") or entry.get("name") or ""
                 if message:
                     lines.append(f"{title}：{message}")
+                    if key == "seqLoginBonus":
+                        actual_login_bonus_found = True
+                    else:
+                        campaign_bonus_found = True
 
-                for item in entry.get("items") or []:
-                    if isinstance(item, dict):
+                items = entry.get("items")
+                if isinstance(items, list):
+                    for item in items:
+                        if not isinstance(item, dict) or item.get("num") is None:
+                            continue
                         lines.append(
                             f"  - {item.get('name', '未知物品')} "
-                            f"×{item.get('num', 0)}"
+                            f"×{item['num']}"
                         )
+                        if key == "seqLoginBonus":
+                            actual_login_bonus_found = True
+                        else:
+                            campaign_bonus_found = True
+
+    if today_friend_point is not None:
+        lines.append(f"今日获得友情点：+{today_friend_point}")
+    else:
+        lines.append("今日获得友情点：未从 TopLogin 响应中获取")
+
+    if not actual_login_bonus_found:
+        lines.append(
+            "本次实际领取：未找到可展示的独立签到奖励明细"
+        )
+
+    if not campaign_bonus_found:
+        lines.append(
+            "活动奖励：未找到可展示的活动奖励明细"
+        )
 
     server_time = cache.get("serverTime")
     if server_time:
@@ -391,6 +505,80 @@ def summarize(payload: dict, diagnostic_cb=None) -> str:
 
     return "\n".join(lines) if lines else "未解析到账号信息"
 
+
+
+def _login_value_schema(value, depth=0):
+    """生成不包含实际字段值的 JSON 结构快照。"""
+    if depth >= 10:
+        return {"type": type(value).__name__, "truncated": True}
+
+    if isinstance(value, dict):
+        return {
+            "type": "object",
+            "fields": {
+                str(key): _login_value_schema(item, depth + 1)
+                for key, item in value.items()
+            },
+        }
+
+    if isinstance(value, list):
+        shapes = []
+        seen = set()
+
+        for item in value[:1000]:
+            shape = _login_value_schema(item, depth + 1)
+            marker = json.dumps(
+                shape,
+                ensure_ascii=False,
+                sort_keys=True,
+            )
+
+            if marker not in seen:
+                seen.add(marker)
+                shapes.append(shape)
+
+            if len(shapes) >= 20:
+                break
+
+        return {
+            "type": "array",
+            "length": len(value),
+            "sampled_items": min(len(value), 1000),
+            "item_shapes": shapes,
+        }
+
+    if value is None:
+        return {"type": "null"}
+
+    if isinstance(value, bool):
+        return {"type": "boolean"}
+
+    if isinstance(value, (int, float)):
+        return {"type": "number"}
+
+    if isinstance(value, str):
+        return {"type": "string"}
+
+    return {"type": type(value).__name__}
+
+
+def write_login_schema(payload):
+    """写入脱敏后的登录响应结构，不保存原始字段值。"""
+    schema = {
+        "_description": (
+            "脱敏结构快照：仅包含字段名称、数据类型和数组结构，"
+            "不包含原始字段值。"
+        ),
+        "schema": _login_value_schema(payload),
+    }
+
+    with open("login.json", "w", encoding="utf-8") as file:
+        json.dump(
+            schema,
+            file,
+            ensure_ascii=False,
+            indent=2,
+        )
 
 def main() -> int:
     try:
@@ -438,6 +626,7 @@ def main() -> int:
     else:
         log(f"token 剩余有效期 {remaining / 86400:.0f} 天")
 
+
     try:
         payload, apple = fgo_cn.toplogin(
             access_token=auth["access_token"],
@@ -450,6 +639,20 @@ def main() -> int:
             apple_min_ap=apple_min_ap,
             log_cb=log_cb,
         )
+
+        try:
+            write_login_schema(payload)
+            log_cb("已生成脱敏登录结构文件 login.json")
+        except Exception as exc:
+            log_cb(f"生成 login.json 失败，不影响签到流程：{exc}")
+
+    except fgo_cn.FgoMaintenanceError as exc:
+        log(f"服务器维护中，本次签到跳过：{exc}")
+        if not _write_maintenance_report(str(exc)):
+            log("维护通知报告未能生成，本次任务标记为失败。")
+            return 1
+        return 0
+
     except fgo_cn.FgoError as exc:
         log(f"签到失败: {exc}")
         _write_failure_report()
@@ -461,6 +664,7 @@ def main() -> int:
     finally:
         if changed:
             save_auth(auth, from_env)
+
 
     print()
     print("===== 签到成功 =====")
