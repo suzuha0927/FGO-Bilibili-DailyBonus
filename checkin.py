@@ -328,20 +328,83 @@ def summarize(payload: dict, diagnostic_cb=None) -> str:
         except Exception:
             lines.append("当前 AP：暂时无法解析")
 
-    # 连续登录与七日签到周期是不同数据；当前代码没有可靠的周期天数来源。
+
+    # 连续登录统计与七日签到周期分别读取。
     if user_login:
         lines.append(
             f"连续登录：{user_login.get('seqLoginCount', '?')} 天 / "
             f"累计登录：{user_login.get('totalLoginCount', '?')} 天"
         )
 
-    lines.append("本次签到周期：无法确认")
-    lines.append("本次规则奖励：周期天数无法确认")
+    # 从 TopLogin 的 response[].success.seqLoginBonus
+    # 获取服务器实际返回的七日签到天数及当日奖励。
+    seq_login_bonus = None
+
+    for resp in payload.get("response") or []:
+        if not isinstance(resp, dict):
+            continue
+
+        success = resp.get("success")
+        if not isinstance(success, dict):
+            continue
+
+        bonus_list = success.get("seqLoginBonus")
+        if not isinstance(bonus_list, list):
+            continue
+
+        seq_login_bonus = next(
+            (
+                entry
+                for entry in bonus_list
+                if isinstance(entry, dict)
+            ),
+            None,
+        )
+
+        if seq_login_bonus is not None:
+            break
+
+    if seq_login_bonus is not None:
+        try:
+            cycle_day = int(seq_login_bonus.get("num"))
+        except (TypeError, ValueError):
+            cycle_day = None
+
+        if cycle_day is not None and 1 <= cycle_day <= 7:
+            lines.append(f"本次签到周期：第{cycle_day}天 / 7天")
+        else:
+            lines.append("本次签到周期：服务器已返回数据，但天数无法解析")
+
+        reward_items = seq_login_bonus.get("items")
+
+        if isinstance(reward_items, list) and reward_items:
+            lines.append("本次规则奖励：")
+
+            for item in reward_items:
+                if not isinstance(item, dict):
+                    continue
+
+                if item.get("num") is None:
+                    continue
+
+                item_name = item.get("name") or "未知物品"
+
+                lines.append(
+                    f"- {item_name} ×{item['num']}"
+                )
+        else:
+            lines.append("本次规则奖励：服务器未返回奖励明细")
+
+    else:
+        lines.append("本次签到周期：无法确认（未找到 seqLoginBonus）")
+        lines.append("本次规则奖励：周期天数无法确认")
+
     lines.append("七日签到规则：")
     lines.extend(
         f"  {rule}"
         for rule in SEVEN_DAY_LOGIN_RULES
     )
+
 
     replaced_items = replaced.get("userItem")
     updated_items = updated.get("userItem")
