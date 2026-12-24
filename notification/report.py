@@ -141,37 +141,24 @@ def _format_login_summary(
                 rules.append(line)
             continue
 
-    # 第一部分：登录签到、七日签到周期和今日规则奖励。
+    # 第一部分：只显示服务器本次实际返回的七日签到信息。
     login_lines = []
 
     cycle = values.get("本次签到周期", "")
     if cycle:
         login_lines.append(f"七日签到：{cycle}")
-    else:
-        login_lines.append("七日签到：未获取")
 
     if rewards:
         login_lines.append("今日规则奖励：" + "；".join(rewards))
-    elif cycle.startswith("第"):
-        login_lines.append("今日规则奖励：未能从签到数据中解析")
-    else:
-        login_lines.append("今日规则奖励：无法确认")
 
     if actual_login_rewards:
         login_lines.extend(actual_login_rewards)
-    else:
-        login_lines.append(
-            "本次实际领取：未找到可展示的独立签到奖励明细"
-        )
 
     if campaign_rewards:
         login_lines.extend(campaign_rewards)
-    else:
-        login_lines.append(
-            "活动奖励：未找到可展示的活动奖励明细"
-        )
 
-    login_lines.extend(rules)
+    if rules:
+        login_lines.extend(rules)
 
     # 第二部分：御主资料与资源库存。
     master_lines = []
