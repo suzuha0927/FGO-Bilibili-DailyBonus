@@ -35,49 +35,6 @@ REFRESH_THRESHOLD = 30 * 86400  # 剩余不足 30 天则刷新
 _START = time.time()
 _LOG_MESSAGES = []
 
-SEVEN_DAY_LOGIN_REWARDS = {
-    1: (
-        "友情点 ×2000",
-        "素材兑换券 ×1",
-        "英灵结晶·明星之芙芙 ALL阶★3（HP）×1",
-    ),
-    2: (
-        "圣晶石 ×1",
-        "素材兑换券 ×1",
-        "英灵结晶·太阳之芙芙 ALL阶★3（ATK）×1",
-    ),
-    3: (
-        "睿智的业火 ALL★5（SSR）×1",
-        "素材兑换券 ×1",
-        "英灵结晶·明星之芙芙 ALL阶★3（HP）×1",
-    ),
-    4: (
-        "圣晶石 ×1",
-        "素材兑换券 ×1",
-        "英灵结晶·太阳之芙芙 ALL阶★3（ATK）×1",
-    ),
-    5: (
-        "睿智的业火 ALL★5（SSR）×2",
-        "素材兑换券 ×1",
-        "兽之足迹 ×1",
-    ),
-    6: (
-        "圣晶石 ×2",
-        "素材兑换券 ×1",
-        "英灵结晶·流星之芙芙 ALL阶★4（HP）×1",
-    ),
-    7: (
-        "呼符 ×1",
-        "素材兑换券 ×1",
-        "英灵结晶·日轮之芙芙 ALL阶★4（ATK）×1",
-    ),
-}
-
-SEVEN_DAY_LOGIN_RULES = (
-    "※登录中断，或者登录达7天后，将从第1天重新开始。",
-    "※连续登录奖励于每日4:00发放。",
-)
-
 
 def log(msg: str) -> None:
     """带时间戳的单行日志，同时保留原始消息供通知报告使用。"""
@@ -337,7 +294,8 @@ def summarize(payload: dict, diagnostic_cb=None) -> str:
         )
 
     # 从 TopLogin 的 response[].success.seqLoginBonus
-    # 获取服务器实际返回的七日签到天数及当日奖励。
+    # 获取服务器实际返回的七日签到天数、奖励和规则说明。
+    # 服务器没有返回该字段时，不生成任何七日签到内容。
     seq_login_bonus = None
 
     for resp in payload.get("response") or []:
@@ -372,8 +330,6 @@ def summarize(payload: dict, diagnostic_cb=None) -> str:
 
         if cycle_day is not None and 1 <= cycle_day <= 7:
             lines.append(f"本次签到周期：第{cycle_day}天 / 7天")
-        else:
-            lines.append("本次签到周期：服务器已返回数据，但天数无法解析")
 
         reward_items = seq_login_bonus.get("items")
 
@@ -392,19 +348,17 @@ def summarize(payload: dict, diagnostic_cb=None) -> str:
                 lines.append(
                     f"- {item_name} ×{item['num']}"
                 )
-        else:
-            lines.append("本次规则奖励：服务器未返回奖励明细")
 
-    else:
-        lines.append("本次签到周期：无法确认（未找到 seqLoginBonus）")
-        lines.append("本次规则奖励：周期天数无法确认")
+        # 使用服务器返回的原始规则说明，不再使用本地硬编码文本。
+        message = seq_login_bonus.get("message")
 
-    lines.append("七日签到规则：")
-    lines.extend(
-        f"  {rule}"
-        for rule in SEVEN_DAY_LOGIN_RULES
-    )
-
+        if isinstance(message, str) and message.strip():
+            lines.append("七日签到规则：")
+            lines.extend(
+                f"  {line.strip()}"
+                for line in message.splitlines()
+                if line.strip()
+            )
 
     replaced_items = replaced.get("userItem")
     updated_items = updated.get("userItem")
