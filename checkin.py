@@ -35,49 +35,6 @@ REFRESH_THRESHOLD = 30 * 86400  # 剩余不足 30 天则刷新
 _START = time.time()
 _LOG_MESSAGES = []
 
-SEVEN_DAY_LOGIN_REWARDS = {
-    1: (
-        "友情点 ×2000",
-        "素材兑换券 ×1",
-        "英灵结晶·明星之芙芙 ALL阶★3（HP）×1",
-    ),
-    2: (
-        "圣晶石 ×1",
-        "素材兑换券 ×1",
-        "英灵结晶·太阳之芙芙 ALL阶★3（ATK）×1",
-    ),
-    3: (
-        "睿智的业火 ALL★5（SSR）×1",
-        "素材兑换券 ×1",
-        "英灵结晶·明星之芙芙 ALL阶★3（HP）×1",
-    ),
-    4: (
-        "圣晶石 ×1",
-        "素材兑换券 ×1",
-        "英灵结晶·太阳之芙芙 ALL阶★3（ATK）×1",
-    ),
-    5: (
-        "睿智的业火 ALL★5（SSR）×2",
-        "素材兑换券 ×1",
-        "兽之足迹 ×1",
-    ),
-    6: (
-        "圣晶石 ×2",
-        "素材兑换券 ×1",
-        "英灵结晶·流星之芙芙 ALL阶★4（HP）×1",
-    ),
-    7: (
-        "呼符 ×1",
-        "素材兑换券 ×1",
-        "英灵结晶·日轮之芙芙 ALL阶★4（ATK）×1",
-    ),
-}
-
-SEVEN_DAY_LOGIN_RULES = (
-    "※登录中断，或者登录达7天后，将从第1天重新开始。",
-    "※连续登录奖励于每日4:00发放。",
-)
-
 
 def log(msg: str) -> None:
     """带时间戳的单行日志，同时保留原始消息供通知报告使用。"""
@@ -328,20 +285,80 @@ def summarize(payload: dict, diagnostic_cb=None) -> str:
         except Exception:
             lines.append("当前 AP：暂时无法解析")
 
-    # 连续登录与七日签到周期是不同数据；当前代码没有可靠的周期天数来源。
+
+    # 连续登录统计与七日签到周期分别读取。
     if user_login:
         lines.append(
             f"连续登录：{user_login.get('seqLoginCount', '?')} 天 / "
             f"累计登录：{user_login.get('totalLoginCount', '?')} 天"
         )
 
-    lines.append("本次签到周期：无法确认")
-    lines.append("本次规则奖励：周期天数无法确认")
-    lines.append("七日签到规则：")
-    lines.extend(
-        f"  {rule}"
-        for rule in SEVEN_DAY_LOGIN_RULES
-    )
+    # 从 TopLogin 的 response[].success.seqLoginBonus
+    # 获取服务器实际返回的七日签到天数、奖励和规则说明。
+    # 服务器没有返回该字段时，不生成任何七日签到内容。
+    seq_login_bonus = None
+
+    for resp in payload.get("response") or []:
+        if not isinstance(resp, dict):
+            continue
+
+        success = resp.get("success")
+        if not isinstance(success, dict):
+            continue
+
+        bonus_list = success.get("seqLoginBonus")
+        if not isinstance(bonus_list, list):
+            continue
+
+        seq_login_bonus = next(
+            (
+                entry
+                for entry in bonus_list
+                if isinstance(entry, dict)
+            ),
+            None,
+        )
+
+        if seq_login_bonus is not None:
+            break
+
+    if seq_login_bonus is not None:
+        try:
+            cycle_day = int(seq_login_bonus.get("num"))
+        except (TypeError, ValueError):
+            cycle_day = None
+
+        if cycle_day is not None and 1 <= cycle_day <= 7:
+            lines.append(f"本次签到周期：第{cycle_day}天 / 7天")
+
+        reward_items = seq_login_bonus.get("items")
+
+        if isinstance(reward_items, list) and reward_items:
+            lines.append("本次规则奖励：")
+
+            for item in reward_items:
+                if not isinstance(item, dict):
+                    continue
+
+                if item.get("num") is None:
+                    continue
+
+                item_name = item.get("name") or "未知物品"
+
+                lines.append(
+                    f"- {item_name} ×{item['num']}"
+                )
+
+        # 使用服务器返回的原始规则说明，不再使用本地硬编码文本。
+        message = seq_login_bonus.get("message")
+
+        if isinstance(message, str) and message.strip():
+            lines.append("七日签到规则：")
+            lines.extend(
+                f"  {line.strip()}"
+                for line in message.splitlines()
+                if line.strip()
+            )
 
     replaced_items = replaced.get("userItem")
     updated_items = updated.get("userItem")
@@ -426,8 +443,6 @@ def summarize(payload: dict, diagnostic_cb=None) -> str:
         )
 
     today_friend_point = None
-    actual_login_bonus_found = False
-    campaign_bonus_found = False
 
     for resp in payload.get("response") or []:
         if not isinstance(resp, dict):
@@ -444,54 +459,33 @@ def summarize(payload: dict, diagnostic_cb=None) -> str:
             except (TypeError, ValueError):
                 pass
 
-        for key, title in (
-            ("seqLoginBonus", "本次实际领取"),
-            ("campaignbonus", "活动奖励"),
-        ):
-            bonus = success.get(key)
-            if not isinstance(bonus, list) or not bonus:
-                continue
+        # 活动奖励仅在服务器确实返回时显示。
+        campaign_bonus = success.get("campaignbonus")
 
-            for entry in bonus:
+        if isinstance(campaign_bonus, list):
+            for entry in campaign_bonus:
                 if not isinstance(entry, dict):
                     continue
 
                 message = entry.get("message") or entry.get("name") or ""
+
                 if message:
-                    lines.append(f"{title}：{message}")
-                    if key == "seqLoginBonus":
-                        actual_login_bonus_found = True
-                    else:
-                        campaign_bonus_found = True
+                    lines.append(f"活动奖励：{message}")
 
                 items = entry.get("items")
+
                 if isinstance(items, list):
                     for item in items:
                         if not isinstance(item, dict) or item.get("num") is None:
                             continue
+
                         lines.append(
                             f"  - {item.get('name', '未知物品')} "
                             f"×{item['num']}"
                         )
-                        if key == "seqLoginBonus":
-                            actual_login_bonus_found = True
-                        else:
-                            campaign_bonus_found = True
 
     if today_friend_point is not None:
         lines.append(f"今日获得友情点：+{today_friend_point}")
-    else:
-        lines.append("今日获得友情点：未从 TopLogin 响应中获取")
-
-    if not actual_login_bonus_found:
-        lines.append(
-            "本次实际领取：未找到可展示的独立签到奖励明细"
-        )
-
-    if not campaign_bonus_found:
-        lines.append(
-            "活动奖励：未找到可展示的活动奖励明细"
-        )
 
     server_time = cache.get("serverTime")
     if server_time:
