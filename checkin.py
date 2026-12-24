@@ -443,8 +443,6 @@ def summarize(payload: dict, diagnostic_cb=None) -> str:
         )
 
     today_friend_point = None
-    actual_login_bonus_found = False
-    campaign_bonus_found = False
 
     for resp in payload.get("response") or []:
         if not isinstance(resp, dict):
@@ -461,54 +459,33 @@ def summarize(payload: dict, diagnostic_cb=None) -> str:
             except (TypeError, ValueError):
                 pass
 
-        for key, title in (
-            ("seqLoginBonus", "本次实际领取"),
-            ("campaignbonus", "活动奖励"),
-        ):
-            bonus = success.get(key)
-            if not isinstance(bonus, list) or not bonus:
-                continue
+        # 活动奖励仅在服务器确实返回时显示。
+        campaign_bonus = success.get("campaignbonus")
 
-            for entry in bonus:
+        if isinstance(campaign_bonus, list):
+            for entry in campaign_bonus:
                 if not isinstance(entry, dict):
                     continue
 
                 message = entry.get("message") or entry.get("name") or ""
+
                 if message:
-                    lines.append(f"{title}：{message}")
-                    if key == "seqLoginBonus":
-                        actual_login_bonus_found = True
-                    else:
-                        campaign_bonus_found = True
+                    lines.append(f"活动奖励：{message}")
 
                 items = entry.get("items")
+
                 if isinstance(items, list):
                     for item in items:
                         if not isinstance(item, dict) or item.get("num") is None:
                             continue
+
                         lines.append(
                             f"  - {item.get('name', '未知物品')} "
                             f"×{item['num']}"
                         )
-                        if key == "seqLoginBonus":
-                            actual_login_bonus_found = True
-                        else:
-                            campaign_bonus_found = True
 
     if today_friend_point is not None:
         lines.append(f"今日获得友情点：+{today_friend_point}")
-    else:
-        lines.append("今日获得友情点：未从 TopLogin 响应中获取")
-
-    if not actual_login_bonus_found:
-        lines.append(
-            "本次实际领取：未找到可展示的独立签到奖励明细"
-        )
-
-    if not campaign_bonus_found:
-        lines.append(
-            "活动奖励：未找到可展示的活动奖励明细"
-        )
 
     server_time = cache.get("serverTime")
     if server_time:
