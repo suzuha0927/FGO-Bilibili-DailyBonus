@@ -10,6 +10,10 @@ on:
 
   workflow_dispatch:
 
+concurrency:
+  group: atlas-cn-shared-database
+  queue: max
+  
 jobs:
   checkin:
     runs-on: ubuntu-latest
@@ -18,6 +22,45 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        
+      - name: Checkout shared Atlas CN database
+        uses: actions/checkout@v4
+        with:
+          repository: suzuha0927/FGO-Bilibili-DailyBonus
+          ref: atlas-data
+          path: atlas-data-db
+          token: ${{ github.token }}
+          persist-credentials: true
+          
+      - name: Load shared Atlas CN item database
+        run: |
+          if [ ! -f atlas-data-db/data/cn_items.json ]; then
+            echo "错误：atlas-data 中没有找到 cn_items.json"
+            exit 1
+          fi
+
+          mkdir -p data
+          cp atlas-data-db/data/cn_items.json data/cn_items.json
+
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          path = Path("data/cn_items.json")
+
+          with path.open("r", encoding="utf-8") as f:
+              data = json.load(f)
+
+          if not isinstance(data.get("items"), dict):
+              raise SystemExit("错误：items 数据格式不正确")
+
+          if not isinstance(data.get("gacha_objects"), dict):
+              raise SystemExit("错误：gacha_objects 数据格式不正确")
+
+          print("共享 Atlas CN 数据库读取成功")
+          print("items 数量：", len(data["items"]))
+          print("gacha_objects 数量：", len(data["gacha_objects"]))
+          PY
 
       - name: Restore Atlas CN gacha database
         uses: actions/cache@v4
@@ -44,21 +87,36 @@ jobs:
           FGO_APPLE_NUM: ${{ vars.FGO_APPLE_NUM || '999' }}
           FGO_APPLE_AP_MIN: ${{ vars.FGO_APPLE_AP_MIN || '40' }}
 
-
       - name: Save updated Atlas item database
         if: always()
         run: |
-          if git diff --quiet -- data/cn_items.json; then
+          if [ ! -d atlas-data-db/.git ]; then
+            echo "错误：atlas-data checkout 不存在，无法保存数据库"
+            exit 1
+          fi
+
+          if [ ! -f data/cn_items.json ]; then
+            echo "错误：当前工作目录中没有 cn_items.json"
+            exit 1
+          fi
+
+          cp data/cn_items.json atlas-data-db/data/cn_items.json
+
+          if git -C atlas-data-db diff --quiet -- data/cn_items.json; then
             echo "物品数据库没有变化，无需提交"
             exit 0
           fi
 
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C atlas-data-db config user.name "github-actions[bot]"
+          git -C atlas-data-db config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git add data/cn_items.json
-          git commit -m "Update Atlas CN item database"
-          git push
+          git -C atlas-data-db add data/cn_items.json
+
+          git -C atlas-data-db commit -m "Update Atlas CN item database"
+
+          git -C atlas-data-db push origin HEAD:atlas-data
+
+          echo "Atlas CN 物品数据库已成功更新到 atlas-data"
 
       - name: Sync refreshed token back to repo secret
         if: always()
