@@ -332,7 +332,6 @@ def summarize(payload: dict, diagnostic_cb=None) -> str:
         except Exception:
             lines.append("当前 AP：暂时无法解析")
 
-
     # 连续登录统计与七日签到周期分别读取。
     if user_login:
         lines.append(
@@ -522,7 +521,6 @@ def summarize(payload: dict, diagnostic_cb=None) -> str:
         )
 
     return "\n".join(lines) if lines else "未解析到账号信息"
-
 
 
 def _login_value_schema(value, depth=0):
