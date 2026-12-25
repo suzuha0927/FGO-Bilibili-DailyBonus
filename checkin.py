@@ -46,6 +46,51 @@ def log_cb(msg: str) -> None:
     """传给 fgo_cn 的日志回调。"""
     log(msg)
 
+def _get_seq_login_bonus(payload: dict) -> dict | None:
+    """提取本次 TopLogin 响应中的七日签到一次性数据。"""
+    responses = payload.get("response")
+
+    if not isinstance(responses, list):
+        return None
+
+    for resp in responses:
+        if not isinstance(resp, dict):
+            continue
+
+        success = resp.get("success")
+
+        if not isinstance(success, dict):
+            continue
+
+        bonus_list = success.get("seqLoginBonus")
+
+        if not isinstance(bonus_list, list):
+            continue
+
+        bonus = next(
+            (
+                entry
+                for entry in bonus_list
+                if isinstance(entry, dict)
+            ),
+            None,
+        )
+
+        if bonus is not None:
+            return bonus
+
+    return None
+
+
+def _set_github_output(name: str, value: str) -> None:
+    """向 GitHub Actions 当前步骤写入输出。"""
+    output_file = os.environ.get("GITHUB_OUTPUT")
+
+    if not output_file:
+        return
+
+    with open(output_file, "a", encoding="utf-8") as f:
+        f.write(f"{name}={value}\n")
 
 def _write_failure_report() -> None:
     """任务提前失败时，仍生成只包含失败原因的通知报告。"""
@@ -294,38 +339,7 @@ def summarize(payload: dict, diagnostic_cb=None) -> str:
         )
 
     # 仅展示服务器本次 TopLogin 实际返回的七日签到数据。
-    # 每日刷新后的首次登录由服务器返回 seqLoginBonus。
-    # 当天后续登录若服务器不再返回该字段，则不显示。
-    seq_login_bonus = None
-
-    responses = payload.get("response")
-
-    if isinstance(responses, list):
-        for resp in responses:
-            if not isinstance(resp, dict):
-                continue
-
-            success = resp.get("success")
-
-            if not isinstance(success, dict):
-                continue
-
-            bonus_list = success.get("seqLoginBonus")
-
-            if not isinstance(bonus_list, list):
-                continue
-
-            seq_login_bonus = next(
-                (
-                    entry
-                    for entry in bonus_list
-                    if isinstance(entry, dict)
-                ),
-                None,
-            )
-
-            if seq_login_bonus is not None:
-                break
+    seq_login_bonus = _get_seq_login_bonus(payload)
 
     # 只有本次响应确实包含七日签到数据时才生成通知内容。
     if seq_login_bonus is not None:
@@ -640,6 +654,21 @@ def main() -> int:
             apple_num=apple_num,
             apple_min_ap=apple_min_ap,
             log_cb=log_cb,
+        )
+
+        # 将本次是否收到七日签到一次性数据传递给 GitHub Actions。
+        seq_login_bonus = _get_seq_login_bonus(payload)
+        has_seq_login_bonus = seq_login_bonus is not None
+
+        _set_github_output(
+            "seq_login_bonus",
+            "true" if has_seq_login_bonus else "false",
+        )
+
+        log_cb(
+            "七日签到通知触发条件："
+            + ("已满足，本次收到一次性签到数据" if has_seq_login_bonus
+               else "未满足，本次未收到一次性签到数据")
         )
 
         try:
