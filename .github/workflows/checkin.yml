@@ -125,7 +125,7 @@ jobs:
           FGO_UPDATE_PAT: ${{ secrets.FGO_UPDATE_PAT }}
 
       - name: Send Discord notification
-        if: ${{ always() && (failure() || github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && github.event.schedule == '5 17 * * *')) }}
+        if: ${{ always() && (failure() || github.event_name == 'workflow_dispatch' || steps.checkin.outputs.seq_login_bonus == 'true') }}
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           JOB_STATUS: ${{ job.status }}
