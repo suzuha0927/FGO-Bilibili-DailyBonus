@@ -46,6 +46,7 @@ def log_cb(msg: str) -> None:
     """传给 fgo_cn 的日志回调。"""
     log(msg)
 
+
 def _get_seq_login_bonus(payload: dict) -> dict | None:
     """提取本次 TopLogin 响应中的七日签到一次性数据。"""
     responses = payload.get("response")
@@ -91,6 +92,7 @@ def _set_github_output(name: str, value: str) -> None:
 
     with open(output_file, "a", encoding="utf-8") as f:
         f.write(f"{name}={value}\n")
+
 
 def _write_failure_report() -> None:
     """任务提前失败时，仍生成只包含失败原因的通知报告。"""
@@ -595,6 +597,7 @@ def write_login_schema(payload):
             ensure_ascii=False,
             indent=2,
         )
+
 
 def main() -> int:
     try:
