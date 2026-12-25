@@ -293,35 +293,41 @@ def summarize(payload: dict, diagnostic_cb=None) -> str:
             f"累计登录：{user_login.get('totalLoginCount', '?')} 天"
         )
 
-    # 从 TopLogin 的 response[].success.seqLoginBonus
-    # 获取服务器实际返回的七日签到天数、奖励和规则说明。
-    # 服务器没有返回该字段时，不生成任何七日签到内容。
+    # 仅展示服务器本次 TopLogin 实际返回的七日签到数据。
+    # 每日刷新后的首次登录由服务器返回 seqLoginBonus。
+    # 当天后续登录若服务器不再返回该字段，则不显示。
     seq_login_bonus = None
 
-    for resp in payload.get("response") or []:
-        if not isinstance(resp, dict):
-            continue
+    responses = payload.get("response")
 
-        success = resp.get("success")
-        if not isinstance(success, dict):
-            continue
+    if isinstance(responses, list):
+        for resp in responses:
+            if not isinstance(resp, dict):
+                continue
 
-        bonus_list = success.get("seqLoginBonus")
-        if not isinstance(bonus_list, list):
-            continue
+            success = resp.get("success")
 
-        seq_login_bonus = next(
-            (
-                entry
-                for entry in bonus_list
-                if isinstance(entry, dict)
-            ),
-            None,
-        )
+            if not isinstance(success, dict):
+                continue
 
-        if seq_login_bonus is not None:
-            break
+            bonus_list = success.get("seqLoginBonus")
 
+            if not isinstance(bonus_list, list):
+                continue
+
+            seq_login_bonus = next(
+                (
+                    entry
+                    for entry in bonus_list
+                    if isinstance(entry, dict)
+                ),
+                None,
+            )
+
+            if seq_login_bonus is not None:
+                break
+
+    # 只有本次响应确实包含七日签到数据时才生成通知内容。
     if seq_login_bonus is not None:
         try:
             cycle_day = int(seq_login_bonus.get("num"))
@@ -329,7 +335,9 @@ def summarize(payload: dict, diagnostic_cb=None) -> str:
             cycle_day = None
 
         if cycle_day is not None and 1 <= cycle_day <= 7:
-            lines.append(f"本次签到周期：第{cycle_day}天 / 7天")
+            lines.append(
+                f"本次签到周期：第{cycle_day}天 / 7天"
+            )
 
         reward_items = seq_login_bonus.get("items")
 
@@ -349,11 +357,11 @@ def summarize(payload: dict, diagnostic_cb=None) -> str:
                     f"- {item_name} ×{item['num']}"
                 )
 
-        # 使用服务器返回的原始规则说明，不再使用本地硬编码文本。
         message = seq_login_bonus.get("message")
 
         if isinstance(message, str) and message.strip():
             lines.append("七日签到规则：")
+
             lines.extend(
                 f"  {line.strip()}"
                 for line in message.splitlines()
