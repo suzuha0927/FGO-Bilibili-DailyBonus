@@ -670,8 +670,11 @@ def main() -> int:
 
         log_cb(
             "七日签到通知触发条件："
-            + ("已满足，本次收到一次性签到数据" if has_seq_login_bonus
-               else "未满足，本次未收到一次性签到数据")
+            + (
+                "已满足，本次收到一次性签到数据"
+                if has_seq_login_bonus
+                else "未满足，本次未收到一次性签到数据"
+            )
         )
 
         try:
