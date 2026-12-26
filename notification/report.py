@@ -336,34 +336,31 @@ def _collect_event_gacha_results(
     skipped_results = []
     pending_success = None
     due_count = None
+    active_count = None
 
     for raw in log_messages:
         message = str(raw).strip()
-
-        if message.startswith("[跳过] "):
-            skipped_results.append(
-                "跳过：" + message[len("[跳过] "):]
-            )
-
+        if message.startswith("当前开放活动免费召唤卡池："):
+            match = re.search(r"：(\d+) 个", message)
+            if match:
+                active_count = int(match.group(1))
+        elif message.startswith("[跳过] "):
+            skipped_results.append("跳过：" + message[len("[跳过] "):])
         elif message.startswith("[待执行] "):
-            results.append(
-                "待执行：" + message[len("[待执行] "):]
-            )
-
+            results.append("待执行：" + message[len("[待执行] "):])
         elif message.startswith("本次待执行活动免费召唤："):
             match = re.search(r"：(\d+) 个", message)
             if match:
                 due_count = int(match.group(1))
-
+        elif message.startswith("活动召唤已结束："):
+            results.append("已结束：" + message[len("活动召唤已结束："):])
         elif message.startswith("活动召唤成功："):
             pending_success = message[len("活动召唤成功："):].strip()
             results.append(f"召唤成功：{pending_success}")
-
         elif message.startswith("活动召唤获得："):
             obtained = message.split("：", 1)[1].strip()
             results.append(f"召唤结果：{obtained}")
             pending_success = None
-
         elif message.startswith((
             "活动召唤失败：",
             "活动召唤请求异常：",
@@ -373,6 +370,7 @@ def _collect_event_gacha_results(
             "活动免费召唤跳过：",
             "活动免费召唤配置读取失败：",
             "活动免费召唤配置错误：",
+            "活动免费召唤状态检查异常：",
             "活动配置中的 pools 格式错误",
             "发现无效活动配置，跳过",
         )):
@@ -380,19 +378,14 @@ def _collect_event_gacha_results(
 
     if pending_success:
         results.append("召唤请求成功，但未解析到召唤结果")
-
-    # 本周期没有待执行召唤时，统一显示检查结果。
-    if due_count == 0 and not results:
-        return ["已检查，没有需要执行的活动免费召唤"]
-
-    # 有待执行任务或异常时，保留具体卡池跳过记录。
+    if active_count == 0 and due_count == 0 and not results and not skipped_results:
+        return []
     results = skipped_results + results
-
+    if due_count == 0 and not results:
+        results.append("已检查，没有需要执行的活动免费召唤")
     if due_count is None and not results:
         results.append("未能确认活动免费召唤检查结果")
-
     return list(dict.fromkeys(results))
-
 
 def _format_apple(
     apple: dict[str, Any] | None,
@@ -651,21 +644,38 @@ def build_report(
         lines.append("未执行：前序流程中断或状态记录缺失")
 
     # 5. 限时友情池及剧情池免费召唤
-    lines.extend(["", "【限时友情池及剧情池免费召唤】"])
-
     event_results = _collect_event_gacha_results(messages)
-
-    if event_results:
-        lines.extend(event_results)
-    elif not toplogin_done:
-        lines.extend(_module_not_reached(False))
-    elif _has_log(
+    event_check_started = _has_log(
         messages,
         "===== 限时友情池及剧情池免费召唤 =====",
-    ):
-        lines.append("已检查，本次没有需要执行的活动免费召唤")
-    else:
-        lines.append("未执行：前序流程中断，或活动状态检查未完成")
+    )
+
+    # 只有检查完整、且 Atlas 确认开放卡池数量为 0 时才隐藏整个模块。
+    active_count = None
+    for message in messages:
+        if message.startswith("当前开放活动免费召唤卡池："):
+            match = re.search(r"：(\d+) 个", message)
+            if match:
+                active_count = int(match.group(1))
+            break
+
+    hide_event_module = (
+        toplogin_done
+        and event_check_started
+        and active_count == 0
+        and not event_results
+    )
+
+    if not hide_event_module:
+        lines.extend(["", "【限时友情池及剧情池免费召唤】"])
+        if event_results:
+            lines.extend(event_results)
+        elif not toplogin_done:
+            lines.extend(_module_not_reached(False))
+        elif event_check_started:
+            lines.append("已检查，本次没有需要执行的活动免费召唤")
+        else:
+            lines.append("未执行：前序流程中断，或活动状态检查未完成")
 
     # 6. AP 合成青铜果实
     lines.extend(["", "【AP 合成青铜果实】"])
