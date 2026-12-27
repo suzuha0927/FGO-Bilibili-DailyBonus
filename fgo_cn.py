@@ -26,7 +26,7 @@ from urllib.parse import unquote
 import requests
 
 from item_database import get_item_name, get_gacha_object_name
-from free_gacha.manager import get_due_pools
+from free_gacha.manager import get_due_pools, is_gacha_active
 
 # ---- B站 TV 端 OAuth(扫码登录用) ----
 TV_APPKEY = "4409e2ce8ffd12b8"
@@ -381,6 +381,29 @@ def response_detail(payload: dict[str, Any], nid: str) -> dict[str, Any]:
     )
 
 
+def _is_gacha_not_open_response(payload: dict[str, Any]) -> bool:
+    """只识别服务器明确返回的「指定了不在开放时间内的召唤」。"""
+    for item in payload.get("response") or []:
+        if not isinstance(item, dict):
+            continue
+        code = str(item.get("resCode", ""))
+        if code in ("", "00"):
+            continue
+        fail = item.get("fail")
+        if isinstance(fail, str):
+            try:
+                fail = json.loads(fail)
+            except (TypeError, ValueError):
+                continue
+        if not isinstance(fail, dict):
+            continue
+        detail = str(fail.get("detail") or "")
+        action = str(fail.get("action") or "")
+        if action == "goto_title" and "指定了不在开放时间内的召唤" in detail:
+            return True
+    return False
+
+
 def _response_usk(payload: dict[str, Any]) -> str | None:
     """从 ac.php 响应提取下一轮会话种子 (response[].usk 或 userGame.usk)。"""
     for item in payload.get("response") or []:
@@ -643,19 +666,8 @@ def _gacha_is_story_pool(gacha: dict[str, Any]) -> bool:
 
 
 def _gacha_is_active(gacha: dict[str, Any], server_time: int) -> bool:
-    try:
-        opened_at = int(gacha.get("openedAt") or 0)
-        closed_at = int(gacha.get("closedAt") or 0)
-    except (TypeError, ValueError):
-        return False
-
-    if opened_at > 0 and server_time < opened_at:
-        return False
-
-    if closed_at > 0 and server_time > closed_at:
-        return False
-
-    return True
+    """兼容原诊断入口，统一使用免费召唤管理器的 Atlas 时间判断。"""
+    return is_gacha_active(gacha, server_time)
 
 
 def _format_free_draw_status(
@@ -1415,9 +1427,13 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
         log_cb(f"免费友情十连获得：{gacha_result_text}")
       
     # 7/8 限时友情池及剧情池每日免费召唤
-    event_pools = get_due_pools(payload, log_cb)
-    # 只读取三个目标池子的 Atlas 请求相关元数据，不扫描其他卡池。
+    # 先读取 Atlas CN 开放时间，再由管理器筛选当前有效的免费召唤池。
     atlas_records = _load_atlas_gacha_records(log_cb)
+    event_pools = get_due_pools(
+        payload,
+        atlas_records=atlas_records,
+        log_cb=log_cb,
+    )
 
     if atlas_records:
         atlas_by_id = {
@@ -1563,13 +1579,27 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
                 "gacha_draw",
             )
         except FgoError as exc:
-            log_cb(f"活动召唤失败：{gacha_name}；{exc}")
+            if _is_gacha_not_open_response(event_payload):
+                ended_message = (
+                    f"活动召唤已结束：{gacha_name}；"
+                    "服务器确认当前不在开放时间内"
+                )
+                if next_seed:
+                    log_cb(ended_message + "，已跳过")
+                    usk = _next_usk(next_seed)
+                    continue
+                usk = ""
+                log_cb(
+                    ended_message
+                    + "，响应未提供新 usk，已停止后续活动召唤"
+                )
+                break
 
+            log_cb(f"活动召唤失败：{gacha_name}；{exc}")
             if next_seed:
                 usk = _next_usk(next_seed)
                 log_cb("服务器已返回新 usk，继续测试下一个活动池")
                 continue
-
             usk = ""
             log_cb("失败响应没有新 usk，无法安全继续")
             log_cb("停止后续活动召唤")
