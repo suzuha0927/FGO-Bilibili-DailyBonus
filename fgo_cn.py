@@ -1373,7 +1373,7 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
             ("num", 10),
             ("ticketItemId", 0),
             ("shopIdIndex", 1),
-            ("gachaSubId", 409),
+            ("gachaSubId", 410),
             ("dataVer", data_ver),
         ])
 
