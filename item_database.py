@@ -395,3 +395,110 @@ def get_item_names(
         if isinstance(items.get(item_id), str)
         and items[item_id]
     }
+
+# Atlas Academy GiftType values, verified against atlasacademy/fgo-game-data-api.
+# https://github.com/atlasacademy/fgo-game-data-api/blob/master/app/schemas/gameenums.py
+ATLAS_GIFT_TYPE_NAMES: dict[int, str] = {
+    1: "从者",
+    2: "道具",
+    3: "友情点",
+    4: "御主经验值",
+    5: "概念礼装",
+    6: "活动从者加入",
+    7: "活动从者获取",
+    8: "任务奖励图标",
+    9: "灵衣开放资格",
+    10: "灵衣",
+    11: "指令纹章",
+    12: "活动点数加成",
+    13: "活动棋盘代币",
+    14: "活动指令辅助",
+    15: "活动肖像",
+    16: "战斗道具",
+    17: "特权",
+    18: "职阶技能",
+}
+
+ATLAS_GIFT_OBJECT_ENDPOINTS: dict[int, str] = {
+    1: "servant",
+    5: "equip",
+    6: "servant",
+    7: "servant",
+    11: "CC",
+}
+
+
+def get_gift_object_name(
+    gift_type: int | str,
+    object_id: int | str,
+    log_cb=None,
+) -> str:
+    """按 FGO GiftType 将礼物对象映射到正确的 Atlas CN 数据接口。
+
+    item 类礼物使用 item 数据；从者、礼装和指令纹章使用各自接口。
+    暂无独立名称接口的特殊礼物仍显示明确类型和对象 ID，不隐藏领取结果。
+    """
+    try:
+        gift_type = int(gift_type)
+        object_id = int(object_id)
+    except (TypeError, ValueError):
+        return f"未知礼物对象 (type={gift_type}, ID={object_id})"
+
+    if gift_type == 2:
+        return get_item_name(object_id, log_cb=log_cb)
+
+    if gift_type == 16:
+        # 战斗道具在 Atlas NiceItem 中有对应条目时，直接使用其名称。
+        return get_item_name(object_id, log_cb=log_cb)
+
+    if gift_type == 3:
+        return "友情点"
+
+    if gift_type == 4:
+        return "御主经验值"
+
+    endpoint = ATLAS_GIFT_OBJECT_ENDPOINTS.get(gift_type)
+    if endpoint:
+        database = _load_database()
+        gift_objects = database.setdefault("gift_objects", {})
+        cache_key = f"{gift_type}:{object_id}"
+        cached_name = gift_objects.get(cache_key)
+
+        if isinstance(cached_name, str) and cached_name:
+            return cached_name
+
+        try:
+            response = requests.get(
+                f"https://api.atlasacademy.io/nice/CN/{endpoint}/{object_id}",
+                timeout=TIMEOUT,
+            )
+            response.raise_for_status()
+            name = _extract_name(response.json())
+
+            if not name:
+                raise ValueError("Atlas 响应中没有 name")
+
+            gift_objects[cache_key] = name
+            _save_database(database)
+
+            if log_cb:
+                log_cb(
+                    f"Atlas CN 礼物名称新增: {name} "
+                    f"(type={gift_type}, ID={object_id})"
+                )
+            return name
+
+        except Exception as exc:
+            if log_cb:
+                log_cb(
+                    f"Atlas CN 礼物名称查询失败: "
+                    f"type={gift_type}, ID={object_id}, {exc}"
+                )
+
+    type_name = ATLAS_GIFT_TYPE_NAMES.get(
+        gift_type,
+        f"未知礼物类型 {gift_type}",
+    )
+    if object_id:
+        return f"{type_name} (ID: {object_id})"
+    return type_name

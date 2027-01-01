@@ -25,7 +25,11 @@ from urllib.parse import unquote
 
 import requests
 
-from item_database import get_item_name, get_gacha_object_name
+from item_database import (
+    get_gift_object_name,
+    get_gacha_object_name,
+    get_item_names,
+)
 from free_gacha.manager import get_due_pools, is_gacha_active
 
 # ---- B站 TV 端 OAuth(扫码登录用) ----
@@ -1178,11 +1182,16 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
 
         present_gifts.append({
             "present_id": present_id,
+            "gift_type": gift_type,
             "object_id": object_id,
             "num": num,
         })
 
     present_received = 0
+    present_failed = 0
+    present_unknown = 0
+    present_attempted = 0
+    received_gifts = []
 
     if present_gifts:
         log_cb(
@@ -1225,14 +1234,20 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
                 ("itemSelectNum", 0),
             ])
 
+            present_attempted += 1
+
             try:
                 receive_payload = parse_fgo_payload(
                     post(receive_url, receive_form).text
                 )
             except Exception as exc:
-                log_cb(f"礼物 {present_id} 请求失败: {exc}")
+                # 网络异常时无法确认服务器是否已经处理请求，不能盲目重试。
+                present_unknown += 1
+                log_cb(
+                    f"礼物 {present_id} 领取结果未知: 请求异常 {exc}；"
+                    "为避免重复领取请求，停止后续处理"
+                )
                 break
-
 
             # 无论领取成功与否，都优先提取服务器返回的新会话种子。
             next_seed = _response_usk(receive_payload)
@@ -1244,7 +1259,21 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
                     usk = _next_usk(next_seed)
                 else:
                     usk = ""
+
+                present_failed += 1
+                error_text = str(exc)
                 log_cb(f"礼物 {present_id} 领取失败: {exc}")
+
+                # 服务器明确指出单件礼物参数无效时，不重试该礼物。
+                # 若响应仍提供下一轮 usk，则隔离该礼物并继续处理其他礼物。
+                if "TITLE_PRESENT_INVALID_PARAM" in error_text and next_seed:
+                    log_cb(
+                        f"礼物 {present_id} 已单独跳过"
+                        "（服务器要求 reload_cache），继续尝试其余礼物"
+                    )
+                    continue
+
+                log_cb("礼物领取流程停止：服务器错误或会话状态不足以安全继续")
                 break
 
             # 必须检查 present_receive 自身的 success，
@@ -1269,6 +1298,7 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
                     usk = _next_usk(next_seed)
                 else:
                     usk = ""
+                present_unknown += 1
                 log_cb(
                     f"礼物 {present_id} 领取结果未知: "
                     "响应缺少有效的 success 对象，不计入成功"
@@ -1284,6 +1314,7 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
                 else:
                     usk = ""
 
+                present_failed += 1
                 log_cb(
                     f"礼物 {present_id} 领取失败: 仓库已满"
                     "，请先整理对应仓库，停止本轮后续礼物领取"
@@ -1297,6 +1328,7 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
                 else:
                     usk = ""
 
+                present_unknown += 1
                 log_cb(
                     f"礼物 {present_id} 领取结果未知: "
                     f"未识别的 overflowType={overflow_type!r}，"
@@ -1305,12 +1337,7 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
                 break
 
             present_received += 1
-
-            item_name = get_item_name(
-                gift_info["object_id"],
-                log_cb=log_cb,
-            )
-            log_cb(f"礼物领取成功: {item_name} ×{gift_info['num']}")
+            received_gifts.append(gift_info)
 
             if next_seed:
                 usk = _next_usk(next_seed)
@@ -1322,7 +1349,40 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
                 break
 
 
-        log_cb(f"礼物领取结束: 成功 {present_received}/{len(present_gifts)} 件")
+        # 所有领取请求处理完毕后再查询名称，避免 Atlas 网络请求拖延限时礼物领取。
+        item_ids = [
+            gift["object_id"]
+            for gift in received_gifts
+            if gift["gift_type"] in (2, 16)
+        ]
+        if item_ids:
+            get_item_names(item_ids, log_cb=log_cb)
+
+        # 同类型、同 ID 的多条成功记录合并数量，逐项报告真实领取内容。
+        received_totals = {}
+        for gift in received_gifts:
+            key = (gift["gift_type"], gift["object_id"])
+            received_totals[key] = received_totals.get(key, 0) + gift["num"]
+
+        if received_totals:
+            log_cb("礼物领取成功明细：")
+            for (gift_type, object_id), quantity in received_totals.items():
+                item_name = get_gift_object_name(
+                    gift_type,
+                    object_id,
+                    log_cb=log_cb,
+                )
+                log_cb(f"- {item_name} ×{quantity}")
+
+        unprocessed = max(
+            0,
+            len(present_gifts) - present_received - present_failed - present_unknown,
+        )
+        log_cb(
+            f"礼物领取结束: 成功 {present_received}/{len(present_gifts)} 件，"
+            f"失败 {present_failed} 件，结果未知 {present_unknown} 件，"
+            f"未处理 {unprocessed} 件"
+        )
 
     else:
         if skipped_present:
