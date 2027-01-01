@@ -77,6 +77,14 @@ jobs:
       - name: Install dependencies
         run: pip install requests pynacl
 
+      - name: Restore previous resource inventory snapshot
+        uses: actions/cache/restore@v4
+        with:
+          path: data/cn_inventory_snapshot.json
+          key: fgo-cn-inventory-${{ github.run_id }}
+          restore-keys: |
+            fgo-cn-inventory-
+
       - name: FGO daily check-in
         id: checkin
         run: |
@@ -86,6 +94,13 @@ jobs:
           FGO_AUTH_JSON: ${{ secrets.FGO_AUTH_JSON }}
           FGO_APPLE_NUM: ${{ vars.FGO_APPLE_NUM || '999' }}
           FGO_APPLE_AP_MIN: ${{ vars.FGO_APPLE_AP_MIN || '40' }}
+
+      - name: Save resource inventory snapshot
+        if: ${{ always() && hashFiles('data/cn_inventory_snapshot.json') != '' }}
+        uses: actions/cache/save@v4
+        with:
+          path: data/cn_inventory_snapshot.json
+          key: fgo-cn-inventory-${{ github.run_id }}
 
       - name: Save updated Atlas item database
         if: always()
@@ -140,7 +155,6 @@ jobs:
           import pathlib
           import urllib.error
           import urllib.request
-          from datetime import datetime, timezone
 
           webhook = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
           if not webhook:
@@ -163,86 +177,84 @@ jobs:
 
           report_path = pathlib.Path("notification_report.txt")
           if report_path.is_file():
-              report = report_path.read_text(
-                  encoding="utf-8",
-                  errors="replace"
-              ).strip()
+              report = report_path.read_text(encoding="utf-8", errors="replace").strip()
               if not report:
                   report = "通知摘要文件为空，请查看 GitHub Actions 运行日志。"
           else:
               report = "未能生成任务结果摘要，请查看 GitHub Actions 运行日志。"
 
-          report = report.replace("```", "'''")
-
           if "【服务器维护】" in report:
-              title = "FGO 服务器维护，本次签到跳过"
-              mark = "维护跳过"
+              title, mark = "FGO 服务器维护，本次签到跳过", "维护跳过"
           elif status == "success":
-              title = "FGO 每日定时任务完成"
-              mark = "成功"
+              title, mark = "FGO 每日任务完成", "成功"
           else:
-              title = "FGO 自动任务执行失败"
-              mark = "失败"
-          now = datetime.now(timezone.utc).strftime(
-              "%Y-%m-%d %H:%M:%S UTC"
-          )
+              title, mark = "FGO 自动任务执行失败", "失败"
 
-          content = (
+          header = (
               f"**{title}**\n"
-              f"任务结果：{mark}\n"
-              f"触发方式：{trigger}\n"
-              f"运行编号：#{run_number}\n"
-              f"通知时间：{now}\n"
-              f"运行详情：{run_url}\n\n"
-              f"**任务结果摘要**\n"
-              f"```text\n{report}\n```"
+              f"结果：{mark}｜触发：{trigger}｜运行：#{run_number}\n"
+              f"运行详情：{run_url}\n"
           )
+          body_limit = max(500, 2000 - len(header) - 32)
 
-          content = content[:1950]
+          def split_report(text, limit):
+              chunks, current = [], ""
+              for line in text.splitlines():
+                  pieces = [line[i:i + limit] for i in range(0, len(line), limit)] or [""]
+                  for piece in pieces:
+                      candidate = piece if not current else current + "\n" + piece
+                      if len(candidate) > limit and current:
+                          chunks.append(current)
+                          current = piece
+                      else:
+                          current = candidate
+              if current or not chunks:
+                  chunks.append(current)
+              return chunks
 
-          payload = json.dumps({
-              "username": "FGO 签到通知",
-              "content": content,
-              "allowed_mentions": {"parse": []}
-          }).encode("utf-8")
-
+          chunks = split_report(report, body_limit)
+          total = len(chunks)
           webhook_url = webhook + ("&" if "?" in webhook else "?") + "wait=true"
 
-          request = urllib.request.Request(
-              webhook_url,
-              data=payload,
-              headers={
-                  "Content-Type": "application/json",
-                  "User-Agent": "FGO-Discord-Webhook-Diagnostic/1.0",
-              },
-              method="POST"
-          )
-
-          try:
-              with urllib.request.urlopen(request, timeout=20) as response:
-                  result = json.loads(response.read().decode("utf-8"))
-                  message_id = result.get("id")
-
-                  if not message_id:
-                      raise RuntimeError("Discord 未返回消息 ID，无法确认消息发送成功")
-
-                  print("Discord 通知发送成功，HTTP", response.status)
-                  print("Discord 消息 ID：", message_id)
-
-          except urllib.error.HTTPError as error:
-              print("Discord 通知发送失败")
-              print("HTTP 状态：", error.code)
-
-              body = error.read().decode("utf-8", errors="replace")
-
+          for index, chunk in enumerate(chunks, 1):
+              content = header + f"摘要（{index}/{total}）\n" + chunk
+              if len(content) > 2000:
+                  raise RuntimeError(f"Discord 消息长度超限：{len(content)} 字符")
+              payload = json.dumps({
+                  "username": "FGO 签到通知",
+                  "content": content,
+                  "allowed_mentions": {"parse": []},
+              }).encode("utf-8")
+              request = urllib.request.Request(
+                  webhook_url,
+                  data=payload,
+                  headers={
+                      "Content-Type": "application/json",
+                      "User-Agent": "FGO-Discord-Webhook/2.0",
+                  },
+                  method="POST",
+              )
               try:
-                  result = json.loads(body)
-                  print("Discord 错误代码：", result.get("code", "未返回"))
-                  print("Discord 错误信息：", result.get("message", "未返回"))
-              except json.JSONDecodeError:
-                  print("Discord 返回了非 JSON 错误内容")
+                  with urllib.request.urlopen(request, timeout=20) as response:
+                      result = json.loads(response.read().decode("utf-8"))
+                      message_id = result.get("id")
+                      if not message_id:
+                          raise RuntimeError("Discord 未返回消息 ID，无法确认本段发送成功")
+                      print(
+                          f"Discord 通知第 {index}/{total} 段发送成功，"
+                          f"HTTP {response.status}，消息 ID：{message_id}"
+                      )
+              except urllib.error.HTTPError as error:
+                  body = error.read().decode("utf-8", errors="replace")
+                  print(f"Discord 第 {index}/{total} 段发送失败，HTTP {error.code}")
+                  try:
+                      result = json.loads(body)
+                      print("Discord 错误代码：", result.get("code", "未返回"))
+                      print("Discord 错误信息：", result.get("message", "未返回"))
+                  except json.JSONDecodeError:
+                      print("Discord 返回了非 JSON 错误内容")
+                  raise
 
-              raise
           PY
 
       - name: Send Qmsg notification

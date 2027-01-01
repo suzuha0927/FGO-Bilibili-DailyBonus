@@ -5,7 +5,7 @@ from notification.report import build_report, _collect_event_gacha_results
 
 
 class EventGachaReportTests(unittest.TestCase):
-    def test_no_open_pools_hides_entire_module(self):
+    def test_no_open_pools_keeps_module_with_clear_status(self):
         messages = [
             "TopLogin 完成",
             "===== 限时友情池及剧情池免费召唤 =====",
@@ -14,7 +14,8 @@ class EventGachaReportTests(unittest.TestCase):
             "完成, 耗时 1.0s",
         ]
         report = build_report("", messages, None, 1.0)
-        self.assertNotIn("【限时友情池及剧情池免费召唤】", report)
+        self.assertIn("【限时友情池及剧情池免费召唤】", report)
+        self.assertIn("已检查：无需要执行的活动免费召唤", report)
 
     def test_open_pool_already_used_keeps_module(self):
         messages = [

@@ -5,13 +5,13 @@
 每次运行固定显示所有自动化模块，并根据实际日志标注执行状态。
 """
 
+import json
 import re
 from pathlib import Path
 from typing import Any
 
 
 REPORT_FILE = Path("notification_report.txt")
-MAX_REPORT_CHARS = 1450
 
 RESOURCE_DISPLAY_NAMES = {
     "呼符": "呼符",
@@ -36,197 +36,128 @@ def _has_log(log_messages: list[str], *prefixes: str) -> bool:
 def _format_login_summary(
     summary: str,
 ) -> tuple[list[str], list[str]]:
-    """分别格式化七日签到信息和御主资料/资源库存。"""
+    """压缩账号摘要，并用跨运行快照计算资源变化。"""
     values = {}
-    inventory = {}
-    rewards = []
-    actual_login_rewards = []
-    campaign_rewards = []
-    rules = []
-    current_section = ""
+    inventory_values = {}
+    login_lines = []
+    section = ""
 
-    for raw_line in str(summary or "").splitlines():
-        line = raw_line.strip()
-
-        if not line:
+    for raw in str(summary or "").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("服务器时间："):
             continue
-
-        # 服务器时间由 build_report 统一放在整份报告末尾。
-        # 不允许将其误收进活动奖励或其他摘要模块。
-        if line.startswith("服务器时间："):
-            continue
-
-        if line.startswith(("好友 ID：", "今日获得友情点：")):
-            key, _, value = line.partition("：")
-            values[key] = value
-            continue
-
-        if line.startswith("魔力棱镜"):
-            match = re.search(
-                r"魔力棱镜\s*[:：]?\s*(.*?)\s*/\s*稀有魔力棱镜\s*[:：]\s*(.+)",
-                line,
-            )
-            if match:
-                values["魔力棱镜"] = match.group(1).strip()
-                values["稀有魔力棱镜"] = match.group(2).strip()
-                continue
-
-        if line.startswith("连续登录"):
-            values["连续登录"] = line.split("：", 1)[-1].strip()
-            continue
-
-        if line.startswith((
-            "御主：",
-            "圣晶石：",
-            "QP：",
-            "当前 AP：",
-            "本次签到周期：",
-        )):
+        if line.startswith(("好友 ID：", "今日获得友情点：", "御主：", "当前 AP：", "本次签到周期：")):
             key, _, value = line.partition("：")
             values[key] = value.strip()
             continue
-
         if line == "资源库存：":
-            current_section = "inventory"
+            section = "inventory"
             continue
-
         if line.startswith("本次规则奖励："):
-            current_section = "rewards"
+            section = "rewards"
             continue
-
         if line.startswith("本次实际领取："):
-            actual_login_rewards.append(line)
-            current_section = "login_bonus"
+            section = "login_bonus"
+            login_lines.append(line)
             continue
-
         if line.startswith("活动奖励："):
-            campaign_rewards.append(line)
-            current_section = "campaign_bonus"
+            section = "campaign_bonus"
+            login_lines.append(line)
             continue
-
         if line.startswith("七日签到规则："):
-            current_section = "rules"
+            section = "rules"
             continue
-
-        if current_section == "inventory":
-            name, separator, value = line.partition("：")
-            if separator and name in RESOURCE_DISPLAY_NAMES:
-                inventory[name] = value
+        if section == "inventory":
+            name, sep, value = line.partition("：")
+            if sep and name in RESOURCE_DISPLAY_NAMES:
+                inventory_values[name] = value.strip()
             continue
-
-        if current_section == "rewards":
+        if section == "rewards" and line.startswith("-"):
+            login_lines.append("今日规则奖励：" + line.lstrip("- ").strip())
+        elif section in ("login_bonus", "campaign_bonus"):
             if line.startswith("-"):
-                rewards.append(line.lstrip("- "))
-            continue
-
-        if current_section in ("login_bonus", "campaign_bonus"):
-            if line.startswith("-"):
-                target = (
-                    actual_login_rewards
-                    if current_section == "login_bonus"
-                    else campaign_rewards
-                )
-                target.append(line.lstrip("- "))
+                login_lines.append(line.lstrip("- ").strip())
             elif "：" in line:
-                target = (
-                    actual_login_rewards
-                    if current_section == "login_bonus"
-                    else campaign_rewards
-                )
-                target.append(line)
-            continue
+                login_lines.append(line)
 
-        if current_section == "rules":
-            if line.startswith("※"):
-                rules.append(line)
-            continue
-
-    # 第一部分：只显示服务器本次实际返回的七日签到信息。
-    login_lines = []
-
-    cycle = values.get("本次签到周期", "")
+    cycle = values.get("本次签到周期")
     if cycle:
-        login_lines.append(f"七日签到：{cycle}")
+        login_lines.insert(0, f"七日签到：{cycle}")
 
-    if rewards:
-        login_lines.append("今日规则奖励：" + "；".join(rewards))
-
-    if actual_login_rewards:
-        login_lines.extend(actual_login_rewards)
-
-    if campaign_rewards:
-        login_lines.extend(campaign_rewards)
-
-    if rules:
-        login_lines.extend(rules)
-
-    # 第二部分：御主资料与资源库存。
-    master_lines = []
-
-    if "御主" in values:
-        master_lines.append(values["御主"])
-    else:
-        master_lines.append("御主资料：未获取")
-
-    if "好友 ID" in values:
-        master_lines.append(f"好友 ID {values['好友 ID']}")
-    else:
-        master_lines.append("好友 ID：未获取")
-
-    stone_qp = []
-    if "圣晶石" in values:
-        stone_qp.append(f"圣晶石 {values['圣晶石']}")
-    if "QP" in values:
-        stone_qp.append(f"QP {values['QP']}")
-    if stone_qp:
-        master_lines.append("｜".join(stone_qp))
-
-    prisms = []
-    if "魔力棱镜" in values:
-        prisms.append(f"魔力棱镜 {values['魔力棱镜']}")
-    if "稀有魔力棱镜" in values:
-        prisms.append(f"稀有魔力棱镜 {values['稀有魔力棱镜']}")
-    if prisms:
-        master_lines.append("｜".join(prisms))
-
-    if "当前 AP" in values:
-        master_lines.append(f"当前 AP {values['当前 AP']}")
-
-    ordered = [
-        f"{RESOURCE_DISPLAY_NAMES[name]} {inventory[name]}"
-        for name in RESOURCE_DISPLAY_NAMES
-        if name in inventory
+    master_lines = [
+        values.get("御主", "御主资料：未获取"),
+        f"好友 ID：{values.get('好友 ID', '未获取')}",
     ]
-    if ordered:
-        for index in range(0, len(ordered), 5):
-            master_lines.append("｜".join(ordered[index:index + 5]))
-    else:
-        master_lines.append("指定资源库存：未获取")
+    if "当前 AP" in values:
+        master_lines.append(f"当前 AP：{values['当前 AP']}")
 
-    if "今日获得友情点" in values:
-        master_lines.append(
-            f"今日获得友情点：{values['今日获得友情点']}"
+    snapshot_path = Path("data/cn_inventory_snapshot.json")
+    summary_text = str(summary or "")
+    snapshot_available = (
+        "资源库存：" in summary_text
+        and "TopLogin 未返回 userItem 快照" not in summary_text
+    )
+    partial = "当前只有 updated 增量" in summary_text
+
+    current = {}
+    for name, raw_value in inventory_values.items():
+        if re.fullmatch(r"-?\d+", raw_value):
+            current[name] = int(raw_value)
+        elif raw_value == "完整快照已证实但未出现":
+            current[name] = 0
+
+    baseline = {}
+    try:
+        loaded = json.loads(snapshot_path.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            baseline = {
+                name: value for name, value in loaded.items()
+                if name in RESOURCE_DISPLAY_NAMES and isinstance(value, int)
+            }
+    except (OSError, ValueError, TypeError):
+        pass
+
+    changes = []
+    dirty = False
+    if not snapshot_available:
+        changes.append("本次未取得库存快照")
+    elif not current:
+        changes.append("库存数据未包含可比较的数量")
+    elif not baseline and partial:
+        changes.append("库存数据不完整，等待完整快照建立基线")
+    elif not baseline:
+        baseline = dict(current)
+        dirty = True
+        changes.append("已建立完整库存基线，本次不计算变化")
+    else:
+        for name, value in current.items():
+            if name not in baseline:
+                baseline[name] = value
+                dirty = True
+                continue
+            previous = baseline[name]
+            delta = value - previous
+            if delta:
+                sign = "+" if delta > 0 else ""
+                changes.append(
+                    f"{RESOURCE_DISPLAY_NAMES[name]}：{sign}{delta}（{previous} → {value}）"
+                )
+                baseline[name] = value
+                dirty = True
+
+    if dirty:
+        snapshot_path.parent.mkdir(parents=True, exist_ok=True)
+        temp_path = snapshot_path.with_suffix(".tmp")
+        temp_path.write_text(
+            json.dumps(baseline, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
         )
-    else:
-        master_lines.append("今日获得友情点：未获取")
+        temp_path.replace(snapshot_path)
 
-    if "连续登录" in values:
-        match = re.match(
-            r"\s*(.*?)\s*/\s*累计登录：\s*(.*)",
-            values["连续登录"],
-        )
-        if match:
-            master_lines.append(
-                f"登录统计：连续登录 {match.group(1)}"
-                f"｜累计登录 {match.group(2)}"
-            )
-        else:
-            master_lines.append(
-                f"登录统计：连续登录 {values['连续登录']}"
-            )
-    else:
-        master_lines.append("登录统计：未获取")
-
+    if not changes:
+        changes.append("资源库存无变化")
+    master_lines.append("资源变化：")
+    master_lines.extend(f"- {item}" for item in changes)
     return login_lines, master_lines
 
 
@@ -454,129 +385,8 @@ def _module_not_reached(
 
 
 def _render_report(lines: list[str]) -> str:
-    """限制报告长度，同时保留各功能模块的状态行。"""
-    content = "\n".join(lines).strip()
-    if len(content) + 1 <= MAX_REPORT_CHARS:
-        return content + "\n"
-
-    suffix = "……（详细过程请查看 GitHub Actions 日志）"
-    budget = MAX_REPORT_CHARS - len(suffix) - 2
-    required = {0}
-    required.update(
-        index
-        for index, line in enumerate(lines)
-        if line.startswith("服务器时间：")
-    )
-    section_indexes = [
-        index
-        for index, line in enumerate(lines)
-        if line.startswith("【")
-    ]
-
-    for section_number, start in enumerate(section_indexes):
-        required.add(start)
-        end = (
-            section_indexes[section_number + 1]
-            if section_number + 1 < len(section_indexes)
-            else len(lines)
-        )
-        status_index = next(
-            (index for index in range(start + 1, end) if lines[index].strip()),
-            None,
-        )
-        if status_index is not None:
-            required.add(status_index)
-
-    login_start = next(
-        (i for i, line in enumerate(lines) if line == "【登录签到】"),
-        None,
-    )
-    master_start = next(
-        (i for i, line in enumerate(lines) if line == "【御主信息与资源】"),
-        None,
-    )
-    if login_start is not None and master_start is not None:
-        for index in range(login_start + 1, master_start):
-            line = lines[index]
-            if line.startswith((
-                "七日签到：",
-                "今日规则奖励：",
-                "本次实际领取：",
-                "活动奖励：",
-                "七日签到规则：",
-            )):
-                required.add(index)
-            elif line.startswith("※") and not any(
-                lines[prior].startswith("※")
-                for prior in required
-                if login_start < prior < master_start
-            ):
-                required.add(index)
-
-        master_end = next(
-            (
-                i for i in range(master_start + 1, len(lines))
-                if lines[i].startswith("【")
-            ),
-            len(lines),
-        )
-        required.update(
-            index
-            for index in range(master_start + 1, master_end)
-            if lines[index].strip()
-        )
-
-    def clipped(index: int, limit: int) -> str:
-        line = lines[index]
-        if len(line) <= limit:
-            return line
-        return line[:limit - 1] + "…"
-
-    selected = {
-        index: clipped(index, 150)
-        for index in required
-    }
-
-    def selected_length() -> int:
-        return sum(len(line) + 1 for line in selected.values())
-
-    if selected_length() > budget:
-        selected = {
-            index: clipped(index, 80)
-            for index in required
-        }
-
-    for index, line in enumerate(lines):
-        if index in selected or not line.strip():
-            continue
-        if selected_length() + len(line) + 1 <= budget:
-            selected[index] = line
-
-    server_time_index = next(
-        (
-            index
-            for index, line in enumerate(lines)
-            if line.startswith("服务器时间：")
-        ),
-        None,
-    )
-    compact_lines = [
-        selected[index]
-        for index in sorted(selected)
-        if index != server_time_index
-    ]
-    compact = "\n".join(compact_lines).strip()
-    if server_time_index is not None:
-        return (
-            compact
-            + "\n"
-            + suffix
-            + "\n"
-            + selected[server_time_index]
-            + "\n"
-        )
-
-    return compact + "\n" + suffix + "\n"
+    """保留完整报告，由 Discord 发送层负责安全分段。"""
+    return "\n".join(lines).strip() + "\n"
 
 
 def build_report(
@@ -586,8 +396,6 @@ def build_report(
     elapsed: float,
 ) -> str:
     """固定模块顺序，逐项报告本次执行状态。"""
-    del elapsed
-
     messages = [str(item).strip() for item in log_messages]
     server_time = next(
         (
@@ -666,59 +474,16 @@ def build_report(
         "===== 限时友情池及剧情池免费召唤 =====",
     )
 
-    # 只有检查完整、且 Atlas 确认开放卡池数量为 0 时才隐藏整个模块。
-    active_count = None
-    for message in messages:
-        if message.startswith("当前开放活动免费召唤卡池："):
-            match = re.search(r"：(\d+) 个", message)
-            if match:
-                active_count = int(match.group(1))
-            break
+    lines.extend(["", "【限时友情池及剧情池免费召唤】"])
+    if event_results:
+        lines.extend(event_results)
+    elif not toplogin_done:
+        lines.extend(_module_not_reached(False))
+    elif event_check_started:
+        lines.append("已检查：无需要执行的活动免费召唤")
+    else:
+        lines.append("未执行：前序流程中断，或活动状态检查未完成")
 
-    due_count = None
-    ended_count = sum(
-        1 for message in messages
-        if message.startswith("活动召唤已结束：")
-    )
-    for message in messages:
-        if message.startswith("本次待执行活动免费召唤："):
-            match = re.search(r"：(\d+) 个", message)
-            if match:
-                due_count = int(match.group(1))
-            break
-
-    all_due_pools_ended = (
-        due_count is not None
-        and due_count > 0
-        and ended_count >= due_count
-        and not any(message.startswith((
-            "活动召唤成功：",
-            "活动召唤失败：",
-            "活动召唤请求异常：",
-            "活动召唤响应异常：",
-            "活动召唤已返回结果，但缺少新 usk：",
-        )) for message in messages)
-    )
-
-    hide_event_module = (
-        toplogin_done
-        and event_check_started
-        and (
-            (active_count == 0 and not event_results)
-            or all_due_pools_ended
-        )
-    )
-
-    if not hide_event_module:
-        lines.extend(["", "【限时友情池及剧情池免费召唤】"])
-        if event_results:
-            lines.extend(event_results)
-        elif not toplogin_done:
-            lines.extend(_module_not_reached(False))
-        elif event_check_started:
-            lines.append("已检查，本次没有需要执行的活动免费召唤")
-        else:
-            lines.append("未执行：前序流程中断，或活动状态检查未完成")
 
     # 6. AP 合成青铜果实
     lines.extend(["", "【AP 合成青铜果实】"])
