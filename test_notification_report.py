@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """限时免费召唤通知模块显示规则测试。"""
 import unittest
-from notification.report import build_report, _collect_event_gacha_results
+from notification.report import build_report, _collect_event_gacha_results, _collect_gift_results
 
 
 class EventGachaReportTests(unittest.TestCase):
@@ -53,6 +53,49 @@ class EventGachaReportTests(unittest.TestCase):
         results = _collect_event_gacha_results(messages)
         self.assertTrue(any(x.startswith("已结束：") for x in results))
         self.assertFalse(any(x.startswith("异常或停止：") for x in results))
+
+
+
+class GiftReportTests(unittest.TestCase):
+    def test_new_gift_detail_log_preserves_item_names_and_quantities(self):
+        messages = [
+            "TopLogin 完成",
+            "礼物盒发现 6 件可自动领取的礼物",
+            "礼物领取成功明细：",
+            "- 睿智的业火 ×2",
+            "- 兽之足迹 ×1",
+            "- 咒兽胆石 ×5",
+            "- 传承结晶 ×1",
+            "- 量子 ×10000000",
+            "礼物领取结束: 成功 5/6 件，失败 1 件，结果未知 0 件，未处理 0 件",
+        ]
+        results = _collect_gift_results(messages)
+        self.assertIn("发现 6 件可自动领取的礼物", results)
+        self.assertIn("领取物品：", results)
+        self.assertIn("- 睿智的业火 ×2", results)
+        self.assertIn("- 兽之足迹 ×1", results)
+        self.assertIn("- 咒兽胆石 ×5", results)
+        self.assertIn("- 传承结晶 ×1", results)
+        self.assertIn("- 量子 ×10000000", results)
+        self.assertTrue(any(x.startswith("礼物领取结束: 成功 5/6") for x in results))
+
+    def test_gift_details_do_not_hide_failure_or_end_summary(self):
+        messages = [
+            "礼物领取成功明细：",
+            "- 睿智的业火 ×2",
+            "礼物 336771297 领取失败: TITLE_PRESENT_INVALID_PARAM",
+            "礼物领取结束: 成功 5/6 件，失败 1 件，结果未知 0 件，未处理 0 件",
+        ]
+        results = _collect_gift_results(messages)
+        self.assertIn("- 睿智的业火 ×2", results)
+        self.assertTrue(any("336771297" in x and "领取失败:" in x for x in results))
+        self.assertTrue(any(x.startswith("礼物领取结束:") for x in results))
+
+    def test_legacy_gift_success_log_remains_supported(self):
+        results = _collect_gift_results([
+            "礼物领取成功: 睿智的业火 ×2"
+        ])
+        self.assertIn("领取成功：睿智的业火 ×2", results)
 
 
 if __name__ == "__main__":

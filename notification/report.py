@@ -162,10 +162,29 @@ def _format_login_summary(
 
 
 def _collect_gift_results(log_messages: list[str]) -> list[str]:
+    """解析礼物领取状态，并保留领取模块输出的逐项物品明细。"""
     results = []
+    collecting_details = False
+    detail_heading_added = False
 
     for raw in log_messages:
         message = str(raw).strip()
+
+        # fgo_cn.py 在所有领取请求结束后统一输出物品明细。
+        # 旧解析器没有识别这个标题及后续 "- 名称 ×数量" 行，
+        # 导致物品已经成功领取，却在 Discord 报告中被静默丢弃。
+        if message == "礼物领取成功明细：":
+            collecting_details = True
+            continue
+
+        if collecting_details:
+            if message.startswith("- "):
+                if not detail_heading_added:
+                    results.append("领取物品：")
+                    detail_heading_added = True
+                results.append(message)
+                continue
+            collecting_details = False
 
         if message.startswith("礼物盒发现 "):
             match = re.search(r"发现 (\d+) 件可自动领取的礼物", message)
@@ -179,6 +198,7 @@ def _collect_gift_results(log_messages: list[str]) -> list[str]:
                 )
 
         elif message.startswith("礼物领取成功:"):
+            # 兼容旧版本日志格式。
             results.append(
                 "领取成功：" + message.split(":", 1)[1].strip()
             )
@@ -194,9 +214,7 @@ def _collect_gift_results(log_messages: list[str]) -> list[str]:
         elif message.startswith("礼物领取结束:"):
             results.append(message)
 
-        elif message.startswith((
-            "礼物 ",
-        )) and any(
+        elif message.startswith("礼物 ") and any(
             label in message
             for label in ("请求失败:", "领取失败:", "领取结果未知:")
         ):
@@ -206,8 +224,6 @@ def _collect_gift_results(log_messages: list[str]) -> list[str]:
             results.append(message)
 
     return list(dict.fromkeys(results))
-
-
 def _collect_friend_gacha_results(
     log_messages: list[str],
 ) -> list[str]:
