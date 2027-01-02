@@ -13,11 +13,13 @@ from typing import Any
 
 REPORT_FILE = Path("notification_report.txt")
 
+# 左侧键是库存快照内部分类；右侧值才是 Discord 对外显示名称。
+# 名称采用已核实的 Atlas Academy CN 正式名称。
 RESOURCE_DISPLAY_NAMES = {
     "呼符": "呼符",
     "圣晶片": "圣晶片",
-    "金苹果": "金苹果",
-    "银苹果": "银苹果",
+    "金苹果": "黄金果实",
+    "银苹果": "白银果实",
     "蓝苹果": "青铜果实",
     "蓝苹果树苗": "青铜树苗",
     "白方块": "纯净棱镜",
@@ -31,6 +33,26 @@ def _has_log(log_messages: list[str], *prefixes: str) -> bool:
         str(message).strip().startswith(prefixes)
         for message in log_messages
     )
+
+
+def _safe_item_display_name(value: Any) -> str:
+    """仅展示可读物品名称；过滤内部占位值和带 ID 的诊断文本。"""
+    if not isinstance(value, str):
+        return "未知物品"
+    name = value.strip()
+    lowered = name.casefold()
+    if (
+        not name
+        or name.isdigit()
+        or lowered in {"null", "none", "undefined", "n/a", "nil"}
+        or lowered.startswith((
+            "未知", "unknown", "召唤对象", "礼物对象",
+            "title_", "msg_",
+        ))
+        or re.fullmatch(r"(?:id\s*[:：#]?\s*)?\d+", name, re.IGNORECASE)
+    ):
+        return "未知物品"
+    return name
 
 
 def _format_login_summary(
@@ -191,11 +213,18 @@ def _collect_gift_results(log_messages: list[str]) -> list[str]:
             if match:
                 results.append(f"发现 {match.group(1)} 件可自动领取的礼物")
 
-            skipped = re.search(r"跳过 (\d+) 件选择型礼物", message)
-            if skipped:
-                results.append(
-                    f"选择型礼物：跳过 {skipped.group(1)} 件，需手动领取"
-                )
+            # 跳过数量只是汇总；具体名称和数量由逐件日志提供。
+            # 不向 Discord 展示“选择型礼物”这种内部分类词。
+
+        elif message.startswith("礼物 ") and " 跳过：" in message:
+            detail = message.split(" 跳过：", 1)[1].strip()
+            detail = re.sub(
+                r"（素材兑换券，需手动选择）$",
+                "（需手动选择）",
+                detail,
+            )
+            if detail:
+                results.append(f"跳过：{detail}")
 
         elif message.startswith("礼物领取成功:"):
             # 兼容旧版本日志格式。
@@ -204,9 +233,10 @@ def _collect_gift_results(log_messages: list[str]) -> list[str]:
             )
 
         elif message.startswith("礼物领取跳过:"):
-            results.append(
-                "跳过：" + message.split(":", 1)[1].strip()
-            )
+            detail = message.split(":", 1)[1].strip()
+            # 旧版只有汇总数量，没有具体物品名称；不输出内部分类词。
+            if not re.search(r"仅发现\s*\d+\s*件选择型礼物", detail):
+                results.append("跳过：" + detail)
 
         elif message == "礼物盒为空，无需领取":
             results.append("已检查，礼物盒为空")
@@ -218,7 +248,16 @@ def _collect_gift_results(log_messages: list[str]) -> list[str]:
             label in message
             for label in ("请求失败:", "领取失败:", "领取结果未知:")
         ):
-            results.append(message)
+            # 不把服务器原始 JSON、错误码或内部字段推送到 Discord。
+            # 只保留玩家需要知道的结果；领取失败/未知均不计入成功。
+            if "领取结果未知:" in message:
+                results.append("礼物领取结果未知（未计入成功）")
+            elif "仓库已满" in message:
+                results.append("礼物领取失败：仓库已满")
+            elif "领取失败:" in message:
+                results.append("礼物领取失败（服务器未接受请求，未计入成功）")
+            else:
+                results.append("礼物领取请求失败（未计入成功）")
 
         elif message.startswith("礼物领取响应未返回新 usk"):
             results.append(message)
@@ -301,8 +340,9 @@ def _collect_event_gacha_results(
             if match:
                 due_count = int(match.group(1))
         elif message.startswith("活动召唤已结束："):
-            # Atlas 时间数据可能滞后；服务器明确确认已结束时按正常跳过处理。
+            # 服务器明确确认已结束时作为正常状态展示，不隐藏这条结果。
             ended_count += 1
+            results.append("已结束：" + message.split("：", 1)[1].strip())
         elif message.startswith("活动召唤成功："):
             pending_success = message[len("活动召唤成功："):].strip()
             results.append(f"召唤成功：{pending_success}")
@@ -365,7 +405,7 @@ def _format_apple(
     ]
 
     if converted > 0:
-        name = apple.get("name") or "青铜果实"
+        name = _safe_item_display_name(apple.get("name"))
         line = f"合成成功：{name} ×{converted}"
 
         before = apple.get("ap_before")

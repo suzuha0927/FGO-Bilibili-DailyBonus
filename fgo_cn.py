@@ -85,6 +85,92 @@ class FgoMaintenanceError(RuntimeError):
     """FGO 服务器维护状态，不属于脚本运行故障。"""
     pass
 
+def _valid_gift_name(value: Any) -> str | None:
+    """验证服务器或数据库返回的礼物名称，拒绝空值和内部占位文本。"""
+    if not isinstance(value, str):
+        return None
+    name = value.strip()
+    if not name or name.isdigit():
+        return None
+    lowered = name.casefold()
+    invalid_prefixes = (
+        "未知", "unknown item", "unknown gift", "unknown object",
+        "title_", "msg_",
+    )
+    if lowered in {"null", "none", "undefined", "n/a", "nil"}:
+        return None
+    if any(lowered.startswith(prefix) for prefix in invalid_prefixes):
+        return None
+    if re.fullmatch(r"(?:id\s*[:：#]?\s*)?\d+", name, re.IGNORECASE):
+        return None
+    return name
+
+
+def _is_material_exchange_ticket(name: str | None) -> bool:
+    """按名称识别 FGO 每月素材兑换券，不依赖月份、年份或 objectId。"""
+    if not name:
+        return False
+
+    normalized = re.sub(r"\s+", "", name)
+
+    # Atlas Academy CN 当前会返回“1月兑换券(2027)”这种名称，
+    # 名称本身不含“素材”二字，但它仍是需要玩家手动选择的月度素材券。
+    monthly_ticket_patterns = (
+        r"^(?:0?[1-9]|1[0-2])月(?:素材)?兑换券(?:[（(]\d{4}[）)])?$",
+        r"^(?:0?[1-9]|1[0-2])月(?:素材)?交換券(?:[（(]\d{4}[）)])?$",
+        r"^(?:0?[1-9]|1[0-2])月交換チケット(?:[（(]\d{4}[）)])?$",
+    )
+    if any(
+        re.fullmatch(pattern, normalized, re.IGNORECASE)
+        for pattern in monthly_ticket_patterns
+    ):
+        return True
+
+    return any(
+        marker in normalized
+        for marker in ("素材兑换券", "素材交換券", "素材交換チケット")
+    )
+
+
+def _resolve_gift_name(
+    gift_type: int,
+    object_id: int,
+    server_name: Any = None,
+    log_cb=None,
+) -> str:
+    """服务器名称优先，其次本地缓存/Atlas；仍无法识别时统一返回未知物品。"""
+    valid_server_name = _valid_gift_name(server_name)
+    if valid_server_name:
+        return valid_server_name
+    try:
+        fallback_name = get_gift_object_name(
+            gift_type, object_id, log_cb=log_cb,
+        )
+    except Exception as exc:
+        if log_cb:
+            log_cb(
+                f"礼物名称解析异常: type={gift_type}, "
+                f"ID={object_id}, {type(exc).__name__}"
+            )
+        return "未知物品"
+    return _valid_gift_name(fallback_name) or "未知物品"
+
+
+def _resolve_received_gift_name(gift: dict[str, Any], log_cb=None) -> str:
+    """成功领取后优先用服务器名称，其次用预解析名称；未知时再查一次缓存/Atlas。"""
+    server_name = _valid_gift_name(gift.get("server_name"))
+    if server_name:
+        return server_name
+    resolved_name = _valid_gift_name(gift.get("resolved_name"))
+    if resolved_name:
+        return resolved_name
+    return _resolve_gift_name(
+        gift["gift_type"],
+        gift["object_id"],
+        log_cb=log_cb,
+    )
+
+
 def _format_gacha_results(
     gacha_infos: list[dict[str, Any]],
     log_cb=None,
@@ -111,11 +197,16 @@ def _format_gacha_results(
         if quantity <= 0:
             continue
 
-        name = get_gacha_object_name(
-            object_type,
-            object_id,
-            log_cb=log_cb,
-        )
+        # 召唤响应若自带可读名称，必须优先原样保留。
+        name = _valid_gift_name(info.get("name"))
+        if not name:
+            name = _valid_gift_name(
+                get_gacha_object_name(
+                    object_type,
+                    object_id,
+                    log_cb=log_cb,
+                )
+            ) or "未知物品"
 
         results[name] = results.get(name, 0) + quantity
 
@@ -1170,9 +1261,25 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
         except (TypeError, ValueError):
             continue
 
-        # 素材兑换券由玩家自行领取。
-        if gift_type == 2 and object_id == 10100:
+        # 服务器返回的有效名称优先；仅对道具类礼物在领取前解析名称，
+        # 以便动态识别每月更新 ID 的素材兑换券。
+        server_name = _valid_gift_name(gift.get("name"))
+        resolved_name = server_name
+
+        if gift_type == 2 and not resolved_name:
+            resolved_name = _resolve_gift_name(
+                gift_type,
+                object_id,
+                server_name=server_name,
+                log_cb=log_cb,
+            )
+
+        if gift_type == 2 and _is_material_exchange_ticket(resolved_name):
             skipped_present += 1
+            log_cb(
+                f"礼物 {present_id} 跳过：{resolved_name} ×{num}"
+                "（素材兑换券，需手动选择）"
+            )
             continue
 
         if present_id in seen_present_ids:
@@ -1180,11 +1287,19 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
 
         seen_present_ids.add(present_id)
 
+        log_cb(
+            f"礼物检查: presentId={present_id}, giftType={gift_type}, "
+            f"objectId={object_id}, 数量={num}, "
+            f"名称={resolved_name or '待解析'}"
+        )
+
         present_gifts.append({
             "present_id": present_id,
             "gift_type": gift_type,
             "object_id": object_id,
             "num": num,
+            "server_name": server_name,
+            "resolved_name": resolved_name,
         })
 
     present_received = 0
@@ -1358,20 +1473,17 @@ def toplogin(access_token: str, mid: int, username: str, nickname: str,
         if item_ids:
             get_item_names(item_ids, log_cb=log_cb)
 
-        # 同类型、同 ID 的多条成功记录合并数量，逐项报告真实领取内容。
+        # 同类型、同 ID、同名称的成功记录合并数量。
+        # 服务器名称最高优先；预解析失败时，批量缓存完成后再尝试一次。
         received_totals = {}
         for gift in received_gifts:
-            key = (gift["gift_type"], gift["object_id"])
+            item_name = _resolve_received_gift_name(gift, log_cb=log_cb)
+            key = (gift["gift_type"], gift["object_id"], item_name)
             received_totals[key] = received_totals.get(key, 0) + gift["num"]
 
         if received_totals:
             log_cb("礼物领取成功明细：")
-            for (gift_type, object_id), quantity in received_totals.items():
-                item_name = get_gift_object_name(
-                    gift_type,
-                    object_id,
-                    log_cb=log_cb,
-                )
+            for (_gift_type, _object_id, item_name), quantity in received_totals.items():
                 log_cb(f"- {item_name} ×{quantity}")
 
         unprocessed = max(

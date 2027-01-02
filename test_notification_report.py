@@ -1,7 +1,13 @@
 # -*- coding: utf-8 -*-
 """限时免费召唤通知模块显示规则测试。"""
 import unittest
-from notification.report import build_report, _collect_event_gacha_results, _collect_gift_results
+from notification.report import (
+    RESOURCE_DISPLAY_NAMES,
+    _collect_event_gacha_results,
+    _collect_gift_results,
+    _format_apple,
+    build_report,
+)
 
 
 class EventGachaReportTests(unittest.TestCase):
@@ -88,14 +94,59 @@ class GiftReportTests(unittest.TestCase):
         ]
         results = _collect_gift_results(messages)
         self.assertIn("- 睿智的业火 ×2", results)
-        self.assertTrue(any("336771297" in x and "领取失败:" in x for x in results))
+        self.assertIn("礼物领取失败（服务器未接受请求，未计入成功）", results)
+        self.assertFalse(any("336771297" in x or "TITLE_PRESENT_INVALID_PARAM" in x or "error_details" in x for x in results))
         self.assertTrue(any(x.startswith("礼物领取结束:") for x in results))
+
+    def test_gift_failure_hides_internal_server_payload(self):
+        results = _collect_gift_results([
+            "礼物 336771297 领取失败: FGO 响应中找不到 'present_receive', error_details=['0:99 fail={...TITLE_PRESENT_INVALID_PARAM...}']",
+        ])
+        self.assertIn("礼物领取失败（服务器未接受请求，未计入成功）", results)
+        self.assertFalse(any("error_details" in item or "TITLE_PRESENT_INVALID_PARAM" in item for item in results))
+
+    def test_gift_unknown_result_is_not_reported_as_success(self):
+        results = _collect_gift_results([
+            "礼物 336771298 领取结果未知: 请求异常",
+        ])
+        self.assertIn("礼物领取结果未知（未计入成功）", results)
+
+    def test_monthly_ticket_skip_shows_real_name_and_quantity(self):
+        results = _collect_gift_results([
+            "礼物 336771297 跳过：1月兑换券(2027) ×1（素材兑换券，需手动选择）",
+            "礼物领取跳过: 仅发现 1 件选择型礼物",
+        ])
+        self.assertIn("跳过：1月兑换券(2027) ×1（需手动选择）", results)
+        self.assertFalse(any("选择型礼物" in item for item in results))
 
     def test_legacy_gift_success_log_remains_supported(self):
         results = _collect_gift_results([
             "礼物领取成功: 睿智的业火 ×2"
         ])
         self.assertIn("领取成功：睿智的业火 ×2", results)
+
+
+class ItemDisplayTests(unittest.TestCase):
+    def test_resource_change_names_use_official_cn_names(self):
+        self.assertEqual(RESOURCE_DISPLAY_NAMES["金苹果"], "黄金果实")
+        self.assertEqual(RESOURCE_DISPLAY_NAMES["银苹果"], "白银果实")
+        self.assertEqual(RESOURCE_DISPLAY_NAMES["蓝苹果"], "青铜果实")
+        self.assertEqual(RESOURCE_DISPLAY_NAMES["蓝苹果树苗"], "青铜树苗")
+        self.assertEqual(RESOURCE_DISPLAY_NAMES["白方块"], "纯净棱镜")
+
+    def test_ap_result_does_not_invent_item_name_when_missing(self):
+        result = _format_apple(
+            {"converted": 2, "name": "", "ap_before": 86, "ap_after": 6},
+            [],
+        )
+        self.assertEqual(result, ["合成成功：未知物品 ×2（AP 86 → 6）"])
+
+    def test_ap_result_preserves_server_item_name(self):
+        result = _format_apple(
+            {"converted": 1, "name": "服务器返回名称", "ap_before": 46, "ap_after": 6},
+            [],
+        )
+        self.assertEqual(result, ["合成成功：服务器返回名称 ×1（AP 46 → 6）"])
 
 
 if __name__ == "__main__":
